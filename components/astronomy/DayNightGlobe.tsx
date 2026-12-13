@@ -1,5 +1,5 @@
 import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { PanResponder, Pressable, Text, View } from 'react-native';
+import { PanResponder, Platform, Pressable, Text, View } from 'react-native';
 import {
   ChevronLeft,
   ChevronRight,
@@ -20,6 +20,7 @@ export const DayNightGlobe = memo(function DayNightGlobe({
   theme,
   expanded = false,
   fitHeight = false,
+  onInteractionChange,
 }: {
   latitude: number;
   longitude: number;
@@ -27,6 +28,7 @@ export const DayNightGlobe = memo(function DayNightGlobe({
   theme: WeatherTheme;
   expanded?: boolean;
   fitHeight?: boolean;
+  onInteractionChange?: (active: boolean) => void;
 }) {
   const [camera, setCamera] = useState<EarthPoint>({
     latitudeDeg: latitude,
@@ -35,32 +37,45 @@ export const DayNightGlobe = memo(function DayNightGlobe({
   const current = useRef(camera);
   current.current = camera;
   const dragStart = useRef(camera);
+  const dragging = useRef(false);
   useEffect(
     () => setCamera({ latitudeDeg: latitude, longitudeDeg: longitude }),
     [latitude, longitude],
   );
-  const pan = useMemo(
-    () =>
-      PanResponder.create({
-        onMoveShouldSetPanResponder: (_, g) =>
-          Math.abs(g.dx) > 6 && Math.abs(g.dx) > Math.abs(g.dy),
-        onPanResponderGrant: () => {
-          dragStart.current = current.current;
-        },
-        onPanResponderMove: (_, g) =>
-          setCamera({
-            longitudeDeg: wrapLongitude(
-              dragStart.current.longitudeDeg - g.dx * 0.6,
-            ),
-            latitudeDeg: Math.max(
-              -90,
-              Math.min(90, dragStart.current.latitudeDeg + g.dy * 0.6),
-            ),
-          }),
-        onPanResponderTerminationRequest: () => true,
-      }),
-    [],
+  useEffect(
+    () => () => {
+      if (dragging.current) onInteractionChange?.(false);
+    },
+    [onInteractionChange],
   );
+  const pan = useMemo(() => {
+    const endDrag = () => {
+      dragging.current = false;
+      onInteractionChange?.(false);
+    };
+    return PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onPanResponderGrant: () => {
+        dragStart.current = current.current;
+        dragging.current = true;
+        onInteractionChange?.(true);
+      },
+      onPanResponderMove: (_, g) =>
+        setCamera({
+          longitudeDeg: wrapLongitude(
+            dragStart.current.longitudeDeg - g.dx * 0.6,
+          ),
+          latitudeDeg: Math.max(
+            -90,
+            Math.min(90, dragStart.current.latitudeDeg + g.dy * 0.6),
+          ),
+        }),
+      onPanResponderRelease: endDrag,
+      onPanResponderTerminate: endDrag,
+      onPanResponderReject: endDrag,
+      onPanResponderTerminationRequest: () => false,
+    });
+  }, [onInteractionChange]);
   const paths = useMemo(
     () =>
       projectGlobe(camera, subsolar, {
@@ -86,18 +101,22 @@ export const DayNightGlobe = memo(function DayNightGlobe({
     >
       <View
         {...pan.panHandlers}
-        style={{
-          flex: expanded ? 1 : undefined,
-          minHeight: fitHeight ? 120 : 220,
-          alignItems: 'center',
-          justifyContent: 'center',
-          marginBottom: 12,
-        }}
+        style={[
+          {
+            flex: expanded ? 1 : undefined,
+            minHeight: fitHeight ? 120 : 220,
+            alignItems: 'center',
+            justifyContent: 'center',
+            marginBottom: 12,
+          },
+          Platform.OS === 'web' && { touchAction: 'none', userSelect: 'none' },
+        ]}
         accessible
         accessibilityRole="image"
         accessibilityLabel={`Earth at the selected time. Shaded area is night. Sun overhead at ${coordinateLabel(subsolar)}. Your location is ${paths.observer ? 'marked with a pin' : 'on the far side'}. Sun marker ${paths.subsolar ? 'visible as a circle' : 'on the far side'}. Camera centred on ${coordinateLabel(camera)}.`}
       >
         <Svg
+          pointerEvents="none"
           width="100%"
           height={expanded ? '100%' : 220}
           style={expanded ? { position: 'absolute' } : undefined}

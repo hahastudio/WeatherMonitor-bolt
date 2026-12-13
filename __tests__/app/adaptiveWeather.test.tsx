@@ -128,19 +128,29 @@ it('allocates equal measured widths to both unfolded panes after a phone resize'
   expect(mockContext.refreshWeather).not.toHaveBeenCalled();
 });
 
-it('aligns the summary and daily forecast using the taller first row only in split Forecast', () => {
+it('keeps the split hero height across detail panes and aligns the hourly card', () => {
   mockWidth = 840;
-  const view = render(<Workspace pane="current" />);
+  const view = render(<Workspace pane="air-quality" />);
   const layout = (height: number) => ({
     nativeEvent: { layout: { x: 0, y: 0, width: 360, height } },
   });
-  fireEvent(screen.getByText('Next 48 Hours'), 'layout', layout(252));
+  expect(screen.queryByTestId('hourly-forecast')).toBeNull();
+  expect(
+    screen.getByTestId('forecast-pane-frame', { includeHiddenElements: true }),
+  ).toHaveStyle({ position: 'absolute', display: 'flex' });
+  fireEvent(
+    screen.getByText('Next 48 Hours', { includeHiddenElements: true }),
+    'layout',
+    layout(252),
+  );
   const hero = screen.getByTestId('current-weather-hero');
   expect(hero).toHaveStyle({ minHeight: 252 });
   fireEvent(hero, 'layout', layout(280));
+  view.rerender(<Workspace pane="forecast" />);
+  expect(hero).toHaveStyle({ minHeight: 252 });
   expect(screen.getByTestId('hourly-forecast')).toHaveStyle({ minHeight: 280 });
   view.rerender(<Workspace pane="air-quality" />);
-  expect(hero).toHaveStyle({ minHeight: 220 });
+  expect(hero).toHaveStyle({ minHeight: 252 });
   mockWidth = 390;
   view.rerender(<Workspace pane="current" />);
   expect(hero).not.toHaveStyle({ minHeight: 252 });

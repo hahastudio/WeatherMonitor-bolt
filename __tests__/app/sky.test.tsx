@@ -20,8 +20,8 @@ const mockNavigate = jest.fn();
 jest.mock('../../contexts/WeatherContext', () => ({
   useWeather: () => mockContext,
 }));
-jest.mock('../../components/ScrollingScreen', () => ({
-  ScrollingScreen: require('react-native').View,
+jest.mock('react-native-safe-area-context', () => ({
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
 jest.mock('expo-router', () => ({
   useFocusEffect: (callback: () => void | (() => void)) =>
@@ -118,6 +118,45 @@ it('pins the observer to the globe and hides the pin on the far side', () => {
   fireEvent.press(screen.getByRole('button', { name: 'My location' }));
   expect(pin().props.transform).toBe('translate(110 110)');
 });
+
+it('rotates the globe during a vertical drag and restores page scrolling when the gesture ends', () => {
+  render(<SkyScreen />);
+  const globe = screen.getByLabelText(/Earth at the selected time/);
+  const scroll = screen.getByTestId('screen-scroll');
+  const touch = (y: number, timeStamp: number) => ({
+    touchHistory: {
+      numberActiveTouches: 1,
+      indexOfSingleActiveTouch: 0,
+      mostRecentTimeStamp: timeStamp,
+      touchBank: [
+        {
+          touchActive: true,
+          previousPageX: 100,
+          currentPageX: 100,
+          previousPageY: 100,
+          currentPageY: y,
+          previousTimeStamp: 1,
+          currentTimeStamp: timeStamp,
+        },
+      ],
+    },
+  });
+
+  expect(scroll.props.scrollEnabled).toBe(true);
+  expect(fireEvent(globe, 'startShouldSetResponder')).toBe(true);
+  ['responderRelease', 'responderTerminate'].forEach((endEvent) => {
+    const label = globe.props.accessibilityLabel;
+    fireEvent(globe, 'responderGrant', touch(100, 1));
+    expect(scroll.props.scrollEnabled).toBe(false);
+    expect(fireEvent(globe, 'responderTerminationRequest')).toBe(false);
+    fireEvent(globe, 'responderMove', touch(130, 2));
+    expect(globe.props.accessibilityLabel).not.toBe(label);
+    expect(scroll.props.scrollEnabled).toBe(false);
+    fireEvent(globe, endEvent);
+    expect(scroll.props.scrollEnabled).toBe(true);
+  });
+});
+
 it('retains Moon-first at night when the Moon is below the horizon', () => {
   jest.setSystemTime(new Date('2026-11-01T10:00Z'));
   render(<SkyScreen />);

@@ -49,6 +49,14 @@ type GlassViewport = {
 export const GlassViewportContext = createContext<GlassViewport | null>(null);
 export const useReducedTransparency = () => useContext(TransparencyContext);
 
+export function glassControlStyles(radius: number, padding: number) {
+  return {
+    track: { borderRadius: radius, padding },
+    // The glass rim is drawn in an absolute layer. Only padding insets the highlight.
+    highlight: { borderRadius: Math.max(0, radius - padding) },
+  };
+}
+
 export function SurfacePreferences({
   children,
 }: {

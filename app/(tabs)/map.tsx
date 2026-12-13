@@ -24,8 +24,13 @@ import {
 } from 'lucide-react-native';
 import { useWeather } from '../../contexts/WeatherContext';
 import { useAdaptiveLayout } from '../../hooks/useAdaptiveLayout';
-import { GlassSurface } from '../../components/GlassSurface';
+import {
+  glassControlStyles,
+  GlassSurface,
+} from '../../components/GlassSurface';
 import { FadingHorizontalScroll } from '../../components/FadingHorizontalScroll';
+
+const layerSelector = glassControlStyles(20, 4);
 
 type WeatherLayer = 'weather' | 'wind' | 'rain' | 'temp' | 'clouds';
 
@@ -188,16 +193,18 @@ export default function MapScreen() {
       alignItems: 'center',
       justifyContent: 'center',
     },
-    layerSelector: {
-      paddingVertical: 4,
-      // Keep the outer fade gutters inside the rounded surface.
-      paddingHorizontal: 20,
+    layerViewport: {
+      ...layerSelector.highlight,
+      overflow: 'hidden',
     },
     layerButton: {
       flexDirection: 'row',
       alignItems: 'center',
+      justifyContent: 'center',
+      flexGrow: 1,
+      flexShrink: 0,
       backgroundColor: 'transparent',
-      borderRadius: 14,
+      ...layerSelector.highlight,
       paddingHorizontal: 12,
       paddingVertical: 10,
       minHeight: 44,
@@ -279,10 +286,11 @@ export default function MapScreen() {
             </View>
           </View>
 
-          <GlassSurface theme={theme} navigation style={styles.layerSelector}>
+          <GlassSurface theme={theme} navigation style={layerSelector.track}>
             <FadingHorizontalScroll
               testID="map-layers"
-              contentContainerStyle={{ gap: 4 }}
+              style={styles.layerViewport}
+              contentContainerStyle={{ flexGrow: 1, gap: 4 }}
             >
               {layerOptions.map((option) => (
                 <TouchableOpacity

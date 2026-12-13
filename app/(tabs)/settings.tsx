@@ -39,8 +39,13 @@ import { apiLogger } from '../../services/apiLogger';
 import { useNow } from '../../hooks/useNow';
 import { ScrollingScreen } from '../../components/ScrollingScreen';
 import { useAdaptiveLayout } from '../../hooks/useAdaptiveLayout';
-import { GlassSurface } from '../../components/GlassSurface';
+import {
+  glassControlStyles,
+  GlassSurface,
+} from '../../components/GlassSurface';
 import { FullScreenModal } from '../../components/FullScreenModal';
+
+const settingsMenu = glassControlStyles(20, 6);
 
 const REFRESH_RATE_OPTIONS = [
   { label: '15 minutes', value: 15 },
@@ -581,7 +586,7 @@ export default function SettingsScreen() {
             style={{
               display: columns || !detailOpen ? 'flex' : 'none',
               width: columns ? 190 : undefined,
-              padding: 6,
+              ...settingsMenu.track,
               alignSelf: columns ? 'flex-start' : 'stretch',
             }}
           >
@@ -607,7 +612,7 @@ export default function SettingsScreen() {
                   style={{
                     minHeight: 48,
                     padding: 12,
-                    borderRadius: 12,
+                    ...settingsMenu.highlight,
                     flexDirection: 'row',
                     alignItems: 'center',
                     justifyContent: 'space-between',

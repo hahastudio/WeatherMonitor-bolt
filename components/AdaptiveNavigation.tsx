@@ -19,15 +19,14 @@ import {
   useAdaptiveLayout,
   FloatingNavigationHeightContext,
 } from '../hooks/useAdaptiveLayout';
-import { GlassSurface, WeatherBackdrop } from './GlassSurface';
+import {
+  glassControlStyles,
+  GlassSurface,
+  WeatherBackdrop,
+} from './GlassSurface';
 import { SceneActive } from './WeatherScenery';
 
-const bottomBarRadius = 24;
-const bottomBarPadding = 4;
-const bottomBarBorderWidth = 1;
-// Keep the outer highlight corners concentric with the bar's inset edge.
-const bottomItemOuterRadius =
-  bottomBarRadius - bottomBarPadding - bottomBarBorderWidth;
+const bottomBar = glassControlStyles(24, 4);
 
 const destinations = [
   { name: 'index', label: 'Weather', Icon: Sun },
@@ -62,7 +61,8 @@ export function AdaptiveNavigation({
   const tabScroll = useRef<ScrollView>(null);
   const tabCenters = useRef<Record<string, number>>({});
   const barMargin = largeLabels ? 8 : 12;
-  const barViewport = layout.contentWidth - 2 * (barMargin + bottomBarPadding);
+  const barViewport =
+    layout.contentWidth - 2 * (barMargin + bottomBar.track.padding);
   const revealTab = useCallback(
     (center: number) => {
       tabScroll.current?.scrollTo({
@@ -103,9 +103,10 @@ export function AdaptiveNavigation({
         }
         style={[
           styles.item,
-          !layout.rail && (largeLabels ? styles.largeItem : styles.bottomItem),
-          !layout.rail && name === 'index' && styles.bottomFirstItem,
-          !layout.rail && name === 'map' && styles.bottomLastItem,
+          !layout.rail && [
+            bottomBar.highlight,
+            largeLabels ? styles.largeItem : styles.bottomItem,
+          ],
           selected && { backgroundColor: theme.selection },
         ]}
       >
@@ -215,15 +216,16 @@ export function AdaptiveNavigation({
           ]}
         >
           {largeLabels ? (
-            <ScrollView
-              ref={tabScroll}
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={{ flexGrow: 1 }}
-              style={{ flex: 1 }}
-            >
-              {bottomButtons}
-            </ScrollView>
+            <View style={styles.bottomScroll}>
+              <ScrollView
+                ref={tabScroll}
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={{ flexGrow: 1 }}
+              >
+                {bottomButtons}
+              </ScrollView>
+            </View>
           ) : (
             bottomButtons
           )}
@@ -251,19 +253,15 @@ const styles = StyleSheet.create({
   bottomItem: {
     flex: 1,
   },
-  bottomFirstItem: {
-    borderTopLeftRadius: bottomItemOuterRadius,
-    borderBottomLeftRadius: bottomItemOuterRadius,
-  },
-  bottomLastItem: {
-    borderTopRightRadius: bottomItemOuterRadius,
-    borderBottomRightRadius: bottomItemOuterRadius,
+  bottomScroll: {
+    flex: 1,
+    overflow: 'hidden',
+    ...bottomBar.highlight,
   },
   bottom: {
     position: 'absolute',
     flexDirection: 'row',
     alignItems: 'stretch',
-    padding: bottomBarPadding,
-    borderRadius: bottomBarRadius,
+    ...bottomBar.track,
   },
 });

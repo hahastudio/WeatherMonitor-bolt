@@ -13,9 +13,11 @@ import { ScrollEdgeFade } from './ScrollEdgeFade';
 /** Fade only the edges that have more content, without intercepting swipes. */
 export function FadingHorizontalScroll({
   children,
+  style,
   contentContainerStyle,
   testID = 'fading-horizontal',
 }: React.PropsWithChildren<{
+  style?: StyleProp<ViewStyle>;
   contentContainerStyle?: StyleProp<ViewStyle>;
   testID?: string;
 }>) {
@@ -49,10 +51,10 @@ export function FadingHorizontalScroll({
     <ScrollEdgeFade
       testID={`${testID}-frame`}
       horizontal
-      inset={fadeInset}
+      inset={0}
       start={start}
       end={end}
-      style={styles.container}
+      style={[styles.container, style]}
     >
       <ScrollView
         testID={`${testID}-scroll`}

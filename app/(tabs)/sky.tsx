@@ -19,6 +19,7 @@ export default function SkyScreen() {
   const { columns } = useAdaptiveLayout();
   const { height, fontScale } = useWindowDimensions();
   const fillViewport = columns && height >= 560 * Math.max(1, fontScale);
+  const [draggingGlobe, setDraggingGlobe] = useState(false);
   const [recovering, setRecovering] = useState(false);
   const [recoveryError, setRecoveryError] = useState<string | null>(null);
   const { observer, day, instant } = sky;
@@ -43,6 +44,7 @@ export default function SkyScreen() {
       theme={theme}
       title="Sun & Moon"
       fillViewport={fillViewport}
+      scrollEnabled={!draggingGlobe}
     >
       <View
         style={{
@@ -177,6 +179,7 @@ export default function SkyScreen() {
                       theme={theme}
                       expanded={columns}
                       fitHeight={fillViewport}
+                      onInteractionChange={setDraggingGlobe}
                     />
                   </GlassSurface>
                   <View

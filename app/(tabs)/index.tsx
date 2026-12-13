@@ -34,6 +34,7 @@ import { useAdaptiveLayout } from '../../hooks/useAdaptiveLayout';
 import { useNow } from '../../hooks/useNow';
 import { ScrollingScreen } from '../../components/ScrollingScreen';
 import {
+  glassControlStyles,
   GlassSurface,
   GlassViewportContext,
   useReducedTransparency,
@@ -46,11 +47,13 @@ import { AirQualityContent } from './air-quality';
 
 const SCROLL_FADE_SIZE = 16;
 const PANE_GAP = 12;
+const paneSwitcherStyles = glassControlStyles(20, 4);
 
 function WeatherScrollPane({
   columns,
   columnWidth,
   visible,
+  keepLayout = false,
   testID,
   refreshControl,
   scrollOffset,
@@ -61,6 +64,7 @@ function WeatherScrollPane({
   columns: boolean;
   columnWidth?: number;
   visible: boolean;
+  keepLayout?: boolean;
   testID: string;
   refreshControl?: React.ReactElement<RefreshControlProps>;
   scrollOffset: SharedValue<number>;
@@ -86,6 +90,7 @@ function WeatherScrollPane({
   const restoring = useRef(false);
   const scrollable = useRef(visible);
   const fadeInset = columns && !reducedTransparency ? SCROLL_FADE_SIZE : 0;
+  const laidOut = visible || keepLayout;
   const updateFades = useCallback(() => {
     const { viewport, content } = bounds.current;
     const overflow = viewport > 0 && content > viewport + 1;
@@ -131,18 +136,23 @@ function WeatherScrollPane({
       inset={fadeInset}
       start={fadeInset ? fades.top : 0}
       end={fadeInset ? fades.bottom : 0}
-      style={{
-        flex: columnWidth === undefined ? 1 : undefined,
-        width: columnWidth,
-        minWidth: 0,
-        minHeight: 0,
-        display: visible ? 'flex' : 'none',
-      }}
+      aria-hidden={!visible}
+      importantForAccessibility={visible ? 'auto' : 'no-hide-descendants'}
+      style={[
+        {
+          flex: columnWidth === undefined ? 1 : undefined,
+          width: columnWidth,
+          minWidth: 0,
+          minHeight: 0,
+          display: laidOut ? 'flex' : 'none',
+        },
+        keepLayout && !visible && s.hiddenPane,
+      ]}
     >
       <ScrollView
         ref={scroll}
         testID={testID}
-        scrollEnabled={visible}
+        scrollEnabled={laidOut}
         showsVerticalScrollIndicator={columns}
         fadingEdgeLength={{
           start: fadeInset ? fades.top : 0,
@@ -260,8 +270,7 @@ export default function WeatherWorkspace() {
   const forecastVisible =
     pane === 'forecast' || (columns && pane === 'current');
   const airVisible = pane === 'air-quality';
-  const alignForecast =
-    columns && forecastVisible && !!forecast && !!currentWeather;
+  const alignForecast = columns && !!forecast && !!currentWeather;
   const visibleScroll = currentVisible
     ? currentScroll
     : airVisible
@@ -456,6 +465,8 @@ export default function WeatherWorkspace() {
               <WeatherScrollPane
                 {...paneLayout}
                 visible={forecastVisible}
+                // Keep measuring the hourly card while Air Quality is selected.
+                keepLayout={alignForecast}
                 testID="forecast-pane"
                 scrollOffset={forecastScroll}
               >
@@ -482,6 +493,12 @@ export default function WeatherWorkspace() {
   );
 }
 const s = StyleSheet.create({
+  hiddenPane: {
+    ...StyleSheet.absoluteFill,
+    opacity: 0,
+    pointerEvents: 'none',
+    ...(Platform.OS === 'web' && { visibility: 'hidden' }),
+  },
   location: { flexDirection: 'row', gap: 7, alignItems: 'flex-start' },
   pin: { justifyContent: 'center' },
   city: {
@@ -499,12 +516,12 @@ const s = StyleSheet.create({
   },
   switcher: {
     flexDirection: 'row',
-    padding: 4,
+    ...paneSwitcherStyles.track,
   },
   choice: {
     minHeight: 44,
     paddingHorizontal: 14,
     justifyContent: 'center',
-    borderRadius: 14,
+    ...paneSwitcherStyles.highlight,
   },
 });
