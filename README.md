@@ -211,8 +211,8 @@ For mobile app builds, you'll need to use EAS Build:
 
 **Models Used:**
 
-- `gemini-4-hydrogen` - Primary model for text generation
-- `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3-flash-preview`, and `gemini-2.5-flash` - Fallback models for rate limits and persistent high demand
+- `gemini-helium` - Primary model for text generation
+- `gemini-4-hydrogen`, `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3-flash-preview`, and `gemini-2.5-flash` - Fallback models for rate limits and persistent high demand
 
 **AI Features:**
 

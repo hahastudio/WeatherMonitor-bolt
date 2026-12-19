@@ -178,7 +178,7 @@ describe('GeminiService', () => {
         ],
         thoughtsTokenCount: 1417,
       },
-      modelVersion: 'gemini-4-hydrogen',
+      modelVersion: 'gemini-helium',
       responseId: 'mock_response_id_12345',
     } as GenerateContentResponse);
 
@@ -191,6 +191,15 @@ describe('GeminiService', () => {
   });
 
   describe('generateWeatherSummary', () => {
+    const expectedModelOrder = [
+      'gemini-helium',
+      'gemini-4-hydrogen',
+      'gemini-3.8-flash',
+      'gemini-3.6-flash',
+      'gemini-3-flash-preview',
+      'gemini-2.5-flash',
+    ];
+
     it('should generate weather summary successfully', async () => {
       const service = new GeminiService();
       const result = await service.generateWeatherSummary(mockInput);
@@ -201,13 +210,13 @@ describe('GeminiService', () => {
       });
       expect(mockGenerateContent).toHaveBeenCalledTimes(1);
       expect(mockGenerateContent).toHaveBeenCalledWith(
-        expect.objectContaining({ model: 'gemini-4-hydrogen' }),
+        expect.objectContaining({ model: 'gemini-helium' }),
       );
     });
 
-    it('should fallback to gemini-3.8-flash if gemini-4-hydrogen returns 429', async () => {
+    it('should fall back to gemini-4-hydrogen if gemini-helium returns 429', async () => {
       mockGenerateContent.mockImplementation(async (args) => {
-        if (args?.model === 'gemini-4-hydrogen') {
+        if (args?.model === 'gemini-helium') {
           const err = Object.assign(new Error('Rate limit exceeded'), {
             status: 429,
           });
@@ -229,7 +238,7 @@ describe('GeminiService', () => {
               index: 0,
             },
           ],
-          modelVersion: 'gemini-3.8-flash',
+          modelVersion: 'gemini-4-hydrogen',
         } as GenerateContentResponse;
       });
 
@@ -237,21 +246,16 @@ describe('GeminiService', () => {
       expect(result).toEqual(mockWeatherSummary);
       expect(mockGenerateContent).toHaveBeenCalledTimes(2);
       expect(mockGenerateContent.mock.calls[0][0]).toMatchObject({
-        model: 'gemini-4-hydrogen',
+        model: 'gemini-helium',
       });
       expect(mockGenerateContent.mock.calls[1][0]).toMatchObject({
-        model: 'gemini-3.8-flash',
+        model: 'gemini-4-hydrogen',
       });
     });
 
-    it('should fallback to gemini-2.5-flash if the first four models return 429', async () => {
+    it('should fall back to gemini-2.5-flash if all earlier models return 429', async () => {
       mockGenerateContent.mockImplementation(async (args) => {
-        if (
-          args?.model === 'gemini-4-hydrogen' ||
-          args?.model === 'gemini-3.8-flash' ||
-          args?.model === 'gemini-3.6-flash' ||
-          args?.model === 'gemini-3-flash-preview'
-        ) {
+        if (args?.model !== 'gemini-2.5-flash') {
           const err = new Error('RESOURCE_EXHAUSTED');
           throw err;
         }
@@ -277,20 +281,9 @@ describe('GeminiService', () => {
 
       const result = await geminiService.generateWeatherSummary(mockInput);
       expect(result).toEqual(mockWeatherSummary);
-      expect(mockGenerateContent).toHaveBeenCalledTimes(5);
-      expect(mockGenerateContent.mock.calls[0][0]).toMatchObject({
-        model: 'gemini-4-hydrogen',
-      });
-      expect(mockGenerateContent.mock.calls[1][0]).toMatchObject({
-        model: 'gemini-3.8-flash',
-      });
       expect(
-        mockGenerateContent.mock.calls.slice(2).map(([args]) => args.model),
-      ).toEqual([
-        'gemini-3.6-flash',
-        'gemini-3-flash-preview',
-        'gemini-2.5-flash',
-      ]);
+        mockGenerateContent.mock.calls.map(([args]) => args.model),
+      ).toEqual(expectedModelOrder);
     });
 
     it('should throw error if all models return 429', async () => {
@@ -304,8 +297,12 @@ describe('GeminiService', () => {
       await expect(
         geminiService.generateWeatherSummary(mockInput),
       ).rejects.toThrow('Too Many Requests');
-      expect(mockGenerateContent).toHaveBeenCalledTimes(5);
-      expect(apiLogger.logRequest).toHaveBeenCalledTimes(5);
+      expect(mockGenerateContent).toHaveBeenCalledTimes(
+        expectedModelOrder.length,
+      );
+      expect(apiLogger.logRequest).toHaveBeenCalledTimes(
+        expectedModelOrder.length,
+      );
     });
 
     it.each([
@@ -324,7 +321,7 @@ describe('GeminiService', () => {
         ).resolves.toEqual(mockWeatherSummary);
         expect(
           mockGenerateContent.mock.calls.map(([args]) => args.model),
-        ).toEqual(['gemini-4-hydrogen', 'gemini-4-hydrogen']);
+        ).toEqual(['gemini-helium', 'gemini-helium']);
       },
     );
 
@@ -344,10 +341,10 @@ describe('GeminiService', () => {
       expect(
         mockGenerateContent.mock.calls.map(([args]) => args.model),
       ).toEqual([
+        'gemini-helium',
+        'gemini-helium',
         'gemini-4-hydrogen',
         'gemini-4-hydrogen',
-        'gemini-3.8-flash',
-        'gemini-3.8-flash',
       ]);
     });
 
@@ -373,7 +370,7 @@ describe('GeminiService', () => {
         ).resolves.toEqual(mockWeatherSummary);
         expect(jest.mocked(apiLogger.logRequest).mock.calls).toEqual([
           [
-            'generateWeatherSummary (Gemini - gemini-4-hydrogen)',
+            'generateWeatherSummary (Gemini - gemini-helium)',
             'POST',
             'error',
             'auto',
@@ -382,7 +379,7 @@ describe('GeminiService', () => {
             'gemini',
           ],
           [
-            'generateWeatherSummary (Gemini - gemini-4-hydrogen)',
+            'generateWeatherSummary (Gemini - gemini-helium)',
             'POST',
             'error',
             'auto',
@@ -391,7 +388,7 @@ describe('GeminiService', () => {
             'gemini',
           ],
           [
-            'generateWeatherSummary (Gemini - gemini-3.8-flash)',
+            'generateWeatherSummary (Gemini - gemini-4-hydrogen)',
             'POST',
             'success',
             'auto',
@@ -419,7 +416,7 @@ describe('GeminiService', () => {
       ).resolves.toEqual(mockWeatherSummary);
       expect(
         mockGenerateContent.mock.calls.map(([args]) => args.model),
-      ).toEqual(['gemini-4-hydrogen', 'gemini-4-hydrogen', 'gemini-3.8-flash']);
+      ).toEqual(['gemini-helium', 'gemini-helium', 'gemini-4-hydrogen']);
     });
 
     it('should stop after retrying every model on persistent high demand', async () => {
@@ -429,21 +426,12 @@ describe('GeminiService', () => {
       await expect(
         geminiService.generateWeatherSummary(mockInput),
       ).rejects.toBe(error);
-      expect(apiLogger.logRequest).toHaveBeenCalledTimes(10);
+      expect(apiLogger.logRequest).toHaveBeenCalledTimes(
+        expectedModelOrder.length * 2,
+      );
       expect(
         mockGenerateContent.mock.calls.map(([args]) => args.model),
-      ).toEqual([
-        'gemini-4-hydrogen',
-        'gemini-4-hydrogen',
-        'gemini-3.8-flash',
-        'gemini-3.8-flash',
-        'gemini-3.6-flash',
-        'gemini-3.6-flash',
-        'gemini-3-flash-preview',
-        'gemini-3-flash-preview',
-        'gemini-2.5-flash',
-        'gemini-2.5-flash',
-      ]);
+      ).toEqual(expectedModelOrder.flatMap((model) => [model, model]));
     });
 
     it.each([
@@ -497,7 +485,7 @@ describe('GeminiService', () => {
             index: 0,
           },
         ],
-        modelVersion: 'gemini-4-hydrogen',
+        modelVersion: 'gemini-helium',
       } as GenerateContentResponse);
 
       const result = await geminiService.generateWeatherSummary(mockInput);
@@ -540,7 +528,7 @@ describe('GeminiService', () => {
         apiVersion: 'v1beta',
       });
       expect(mockGenerateContent).toHaveBeenCalledWith(
-        expect.objectContaining({ model: 'gemini-4-hydrogen' }),
+        expect.objectContaining({ model: 'gemini-helium' }),
       );
     });
 
