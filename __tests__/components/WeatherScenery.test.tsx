@@ -11,6 +11,8 @@ import Svg, {
   Path,
   RadialGradient,
   Rect,
+  Symbol as SvgSymbol,
+  Use,
 } from 'react-native-svg';
 import {
   WeatherScenery,
@@ -89,18 +91,24 @@ it('draws each static weather field and fades daylight scenery at the reading su
   const [cloudMask, particleMask] = view.UNSAFE_getAllByType(Mask);
   expect(particleMask.props.height).toBe(238);
   expect(cloudMask.props.height).toBeLessThan(particleMask.props.height);
-  expect(
-    view.UNSAFE_getAllByType(Rect).filter((r) => r.props.width === 1),
-  ).toHaveLength(16);
+  const drizzle = view.UNSAFE_getAllByType(Use).map((drop) => drop.props.width);
   for (const condition of ['rain', 'thunderstorm'] as const) {
     view.rerender(scene(condition, false, true));
     expect(view.UNSAFE_getByType(SkyImage)).toBeTruthy();
-    expect(view.UNSAFE_queryAllByType(Path).length > 0).toBe(
+    const [sky, particles] = view.UNSAFE_getAllByType(Svg);
+    expect(sky.findAllByType(Path).length > 0).toBe(
       condition === 'thunderstorm',
     );
+    const symbol = particles.findByType(SvgSymbol);
+    const drops = particles.findAllByType(Use);
+    expect(drops.length).toBeGreaterThan(drizzle.length);
+    expect(Math.max(...drops.map((drop) => drop.props.width))).toBeGreaterThan(
+      Math.max(...drizzle),
+    );
     expect(
-      view.UNSAFE_getAllByType(Rect).filter((r) => r.props.width === 1),
-    ).toHaveLength(32);
+      drops.every((drop) => drop.props.href === '#' + symbol.props.id),
+    ).toBe(true);
+    expect(particles.findAllByType(Rect)).toHaveLength(0);
     expect(view.UNSAFE_queryAllByType(Circle)).toHaveLength(0);
   }
   view.rerender(scene('snow', true));
@@ -172,50 +180,63 @@ it('extends and brightens the phone cloud bank with reported cloud cover', () =>
   expect(overcast.href).toEqual(sparse.href);
 });
 
-it('places stars in the gaps between the measured title, controls and split readings', () => {
-  const insetTop = 38;
-  const view = render(
-    <WeatherScenery
-      theme={getTheme('clear', false, true)}
-      width={390}
-      height={780}
-      opening={{ ...opening, insetTop }}
-    />,
-  );
-  const { frame, readings, titleWidth } = opening.hero;
-  const areas = [
-    {
-      x: frame.x,
-      y: insetTop,
-      width: titleWidth,
-      height: opening.headerBottom,
-    },
-    { ...opening.settings, y: insetTop + opening.settings.y },
-    ...readings.map((box) => ({
-      ...box,
-      x: frame.x + box.x,
-      y: insetTop + frame.y + box.y,
-    })),
-  ];
-  const visible = view
-    .UNSAFE_getAllByType(Circle)
-    .map((circle) => circle.props)
-    .filter(({ cy }) => cy < insetTop + frame.y + frame.height);
-  expect(
-    visible.some(({ cx, cy }) => cx > 160 && cx < 320 && cy > insetTop + 20),
-  ).toBe(true);
-  for (const { cx, cy, r } of visible) {
-    expect(cy - r).toBeGreaterThanOrEqual(insetTop);
-    for (const box of areas) {
-      expect(
-        cx + r <= box.x - 12 ||
-          cx - r >= box.x + box.width + 12 ||
-          cy + r <= box.y - 12 ||
-          cy - r >= box.y + box.height + 12,
-      ).toBe(true);
+it.each(['clear', 'rain'] as const)(
+  'leaves space for the title, controls and split readings in the %s scene',
+  (condition) => {
+    const insetTop = 38;
+    const view = render(
+      <WeatherScenery
+        theme={getTheme(condition, false, true)}
+        width={390}
+        height={780}
+        opening={{ ...opening, insetTop }}
+      />,
+    );
+    const { frame, readings, titleWidth } = opening.hero;
+    const areas = [
+      {
+        x: frame.x,
+        y: insetTop,
+        width: titleWidth,
+        height: opening.headerBottom,
+      },
+      { ...opening.settings, y: insetTop + opening.settings.y },
+      ...readings.map((box) => ({
+        ...box,
+        x: frame.x + box.x,
+        y: insetTop + frame.y + box.y,
+      })),
+    ];
+    const points =
+      condition === 'clear'
+        ? view.UNSAFE_getAllByType(Circle).map((circle) => circle.props)
+        : view
+            .UNSAFE_getAllByType(Use)
+            .map(({ props: { x, y, width, height } }) => ({
+              cx: x + width / 2,
+              cy: y + height / 2,
+              r: Math.max(width, height) / 2,
+            }));
+    const gap = condition === 'clear' ? 12 : 6;
+    const visible = points.filter(
+      ({ cy }) => cy < insetTop + frame.y + frame.height,
+    );
+    expect(
+      visible.some(({ cx, cy }) => cx > 160 && cx < 320 && cy > insetTop + 20),
+    ).toBe(true);
+    for (const { cx, cy, r } of visible) {
+      expect(cy - r).toBeGreaterThanOrEqual(insetTop);
+      for (const box of areas) {
+        expect(
+          cx + r <= box.x - gap ||
+            cx - r >= box.x + box.width + gap ||
+            cy + r <= box.y - gap ||
+            cy - r >= box.y + box.height + gap,
+        ).toBe(true);
+      }
     }
-  }
-});
+  },
+);
 
 it('uses the whole unfolded window for every weather field and its fade', () => {
   const scene = (
@@ -265,9 +286,9 @@ it('uses the whole unfolded window for every weather field and its fade', () => 
               .filter((n) => n.props.cy < field.height)
               .map((n) => n.props.cx)
           : view
-              .UNSAFE_getAllByType(Rect)
-              .filter((n) => n.props.width === 1 && n.props.y < field.height)
-              .map((n) => n.props.x);
+              .UNSAFE_getAllByType(Use)
+              .filter((n) => n.props.y < field.height)
+              .map((n) => n.props.x + n.props.width / 2);
       expect(Math.min(...xs)).toBeLessThan(840 / 2);
       expect(Math.max(...xs)).toBeGreaterThan(840 / 2);
     }
@@ -304,19 +325,22 @@ it('uses the whole unfolded window for every weather field and its fade', () => 
   expect(view.UNSAFE_getByType(Svg).props.width).toBe(390);
 });
 
-it.each([
-  [390, 0, 100, 0, 205],
-  [840, 76, 0, 175, 130],
-  [840, 76, 0, 350, 0],
+it.each<[SceneCondition, number, number, number, number, number]>([
+  ['snow', 390, 0, 100, 0, 205],
+  ['snow', 840, 76, 0, 175, 130],
+  ['snow', 840, 76, 0, 350, 0],
+  ['rain', 390, 0, 100, 0, 205],
+  ['rain', 840, 76, 0, 175, 44],
+  ['rain', 840, 76, 0, 350, 0],
 ])(
-  'keeps flakes in the uncovered sky at width %i with pane and screen scrolling',
-  (width, railInset, screenOffset, paneOffset, visibleHeight) => {
+  'clips %s to the uncovered sky at width %i with pane and screen scrolling',
+  (condition, width, railInset, screenOffset, paneOffset, visibleHeight) => {
     function Scene() {
       const scroll = useSharedValue(screenOffset);
       const heroScroll = useSharedValue(paneOffset);
       return (
         <WeatherScenery
-          theme={getTheme('snow', false, true)}
+          theme={getTheme(condition, false, true)}
           width={width}
           height={800}
           opening={{
@@ -326,7 +350,7 @@ it.each([
             hero: {
               ...opening.hero,
               frame: { x: 16, y: 76, width: 358, height: 219 },
-              scroll: heroScroll,
+              scroll: railInset ? heroScroll : undefined,
             },
           }}
           railInset={railInset}
@@ -341,7 +365,14 @@ it.each([
       height: visibleHeight,
       overflow: 'hidden',
     });
-    expect(particles.findAllByType(Circle)).not.toHaveLength(0);
+    if (condition === 'rain') {
+      expect(particles.findAllByType(Use)).not.toHaveLength(0);
+      expect(particles.findByType(Svg).parent).toHaveStyle({
+        transform: [{ translateY: -(screenOffset + paneOffset) }],
+      });
+    } else {
+      expect(particles.findAllByType(Circle)).not.toHaveLength(0);
+    }
     expect(particles.findAllByType(SkyImage)).toHaveLength(0);
     if (railInset)
       expect(view.UNSAFE_getByType(SkyImage).props.width).toBe(width);

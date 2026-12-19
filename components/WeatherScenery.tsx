@@ -23,6 +23,8 @@ import Svg, {
   RadialGradient,
   Rect,
   Stop,
+  Symbol as SvgSymbol,
+  Use,
 } from 'react-native-svg';
 import type { WeatherTheme } from '../utils/weatherTheme';
 
@@ -157,6 +159,71 @@ export function clearNightStars(
   }));
 }
 
+function windowDrops(
+  pane: LayoutRectangle,
+  areas: LayoutRectangle[],
+  drizzle: boolean,
+) {
+  // A fixed Park–Miller seed keeps the beads in place across renders.
+  let seed = 42;
+  function sample() {
+    seed = (seed * 16807) % 2147483647;
+    return seed / 2147483647;
+  }
+  const drops: (LayoutRectangle & { radius: number; seed: number })[] = [];
+  // Sample by area and skip crowded spots instead of bunching drops near text.
+  const attempts = Math.min(
+    220,
+    (pane.width * pane.height) / (drizzle ? 1400 : 650),
+  );
+  for (let i = 0; i < attempts; i++) {
+    const width = 3 + (drizzle ? 9 : 16) * sample() ** 2.5;
+    const height = width * (0.82 + 0.56 * sample());
+    const radius = Math.max(width, height) / 2;
+    if (2 * radius > Math.min(pane.width, pane.height)) continue;
+    const x = pane.x + radius + (pane.width - 2 * radius) * sample();
+    const y = pane.y + radius + (pane.height - 2 * radius) * sample();
+    if (!hasRoom(x, y, radius + 6, areas)) continue;
+    if (drops.some((d) => Math.hypot(d.x - x, d.y - y) < d.radius + radius + 1))
+      continue;
+    drops.push({ x, y, width, height, radius, seed: i });
+  }
+  return drops;
+}
+
+// The dark upper rim and the pool of light below it make a bead on glass.
+// Leave the middle translucent so the cloud behind each drop shows through.
+function RaindropDefinition({ id }: { id: string }) {
+  return (
+    <>
+      <LinearGradient id={id + '-water'} x1="45%" y1="0%" x2="55%" y2="100%">
+        <Stop offset="0" stopColor="#031322" stopOpacity={0.94} />
+        <Stop offset="0.28" stopColor="#0B2941" stopOpacity={0.66} />
+        <Stop offset="0.54" stopColor="#92C2E0" stopOpacity={0.16} />
+        <Stop offset="0.84" stopColor="#DBF4FF" stopOpacity={0.88} />
+        <Stop offset="1" stopColor="#426A87" stopOpacity={0.6} />
+      </LinearGradient>
+      <SvgSymbol
+        id={id + '-drop'}
+        viewBox="0 0 16 16"
+        preserveAspectRatio="none"
+      >
+        <Path
+          d="M7 1 C11 0.4 14.7 4.2 15 8.7 C15.2 12.5 12.6 14.8 8.2 15 C3.7 15.2 0.5 12.8 1 8.3 C1.4 4.8 3.6 1.6 7 1 Z"
+          fill={`url(#${id}-water)`}
+          stroke="#061A2D"
+          strokeOpacity={0.56}
+          strokeWidth={0.85}
+        />
+        <Path
+          d="M3 6 Q4 2.3 7.5 2.6 Q5.5 4.3 3 6 Z M5 12.4 Q10 14 13.4 9.6 Q12.2 14.7 5 12.4 Z"
+          fill="white"
+        />
+      </SvgSymbol>
+    </>
+  );
+}
+
 // Soft shafts of different widths share a light source above the upper-left edge.
 const sunlightRays = [
   { angle: 19, spread: 0.038, opacity: 0.5 },
@@ -187,6 +254,8 @@ export const WeatherScenery = memo(function WeatherScenery({
   const panoramic = railInset > 0;
   const starry = condition === 'clear' && theme.isNight;
   const sunny = condition === 'clear' && !theme.isNight;
+  const rain = ['rain', 'drizzle', 'thunderstorm'].includes(condition);
+  const followsReadings = starry || rain;
   const travelsWithScreen = starry || (!panoramic && (brightDay || sunny));
   const travel = useAnimatedStyle(() => ({
     transform: [
@@ -205,30 +274,27 @@ export const WeatherScenery = memo(function WeatherScenery({
     ),
   );
   const heroScroll = hero?.scroll;
-  const particleTop = starry && heroScroll ? headerBottom : 0;
+  const particleTop = followsReadings && heroScroll ? headerBottom : 0;
   // Keep fine detail in the opening as the screen or the current pane scrolls.
   // On phones the daylight scene already moves with the scrolling header.
-  const particleHeight = useDerivedValue(() => {
+  const particleOffset = useDerivedValue(() => {
     const screenOffset = travelsWithScreen ? 0 : (scroll?.get() ?? 0);
-    return Math.max(
-      0,
-      openingBottom - screenOffset - Math.max(0, heroScroll?.get() ?? 0),
-    );
+    return screenOffset + Math.max(0, heroScroll?.get() ?? 0);
   });
   const particleClip = useAnimatedStyle(() => ({
-    height: Math.max(0, particleHeight.get() - particleTop),
+    height: Math.max(0, openingBottom - particleTop - particleOffset.get()),
   }));
-  const starScroll = useAnimatedStyle(() => ({
-    transform: [{ translateY: -Math.max(0, heroScroll?.get() ?? 0) }],
+  const particleScroll = useAnimatedStyle(() => ({
+    transform: [{ translateY: -particleOffset.get() }],
   }));
   if (!width || !height) return null;
   const url = (name: string) => `url(#${id}-${name})`;
-  const rain = ['rain', 'drizzle', 'thunderstorm'].includes(condition);
-  const hasParticles = rain || condition === 'snow' || starry;
+  const hasParticles = followsReadings || condition === 'snow';
   const particleRight =
     panoramic && hero
       ? Math.min(width, railInset + hero.frame.x + hero.frame.width)
       : width;
+  const particleWidth = Math.max(0, particleRight - railInset);
   const clouds = condition !== 'clear' && condition !== 'mist';
   const cover =
     condition === 'clouds' &&
@@ -265,6 +331,13 @@ export const WeatherScenery = memo(function WeatherScenery({
     x: heroLeft + heroWidth * 0.86,
     y: -boltClearance * 1.1,
   };
+  if (condition === 'thunderstorm')
+    areas.push({
+      x: lightning.x - 20,
+      y: lightning.y - 20,
+      width: 30,
+      height: 40,
+    });
   const rayLength = Math.min(width * 1.25, fadeEnd * 3);
   const density = panoramic ? Math.max(1, Math.min(2.5, width / 480)) : 1;
   const cloudOpacity =
@@ -338,21 +411,23 @@ export const WeatherScenery = memo(function WeatherScenery({
     : theme.isNight
       ? 0.58
       : 0.82;
-  const skyOpacity = sunny ? 0.98 : starry ? 0.8 : weatherOpacity;
+  // Keep the foreground reflections visible even when the clouds are dimmed.
+  const skyOpacity = sunny ? 0.98 : starry ? 0.8 : rain ? 1 : weatherOpacity;
   const mistDepth = panoramic ? fieldHeight : openingBottom;
   const starDepth = Math.min(height, Math.max(openingBottom, heroWidth) * 1.5);
-  const precipitationCount =
-    condition === 'drizzle' ? 16 : condition === 'snow' ? 24 : 32;
-  const precipitation =
-    rain || condition === 'snow'
-      ? openSkyPoints(
-          width,
-          panoramic ? height : openingBottom * 1.45,
-          Math.round(precipitationCount * density),
-          areas,
-          rain ? 15 : 8,
-        )
-      : [];
+  const dropTop = Math.max(particleTop, insetTop);
+  const drops = rain
+    ? windowDrops(
+        {
+          x: railInset,
+          y: dropTop,
+          width: particleWidth,
+          height: Math.min(openingBottom, fieldHeight) - dropTop,
+        },
+        areas,
+        condition === 'drizzle',
+      )
+    : [];
   return (
     <Animated.View
       pointerEvents="none"
@@ -396,7 +471,7 @@ export const WeatherScenery = memo(function WeatherScenery({
               )}
             </Defs>
             {clouds && (
-              <G mask={url('cloud-bank')}>
+              <G mask={url('cloud-bank')} opacity={rain ? weatherOpacity : 1}>
                 <SkyImage
                   href={
                     rain
@@ -490,7 +565,7 @@ export const WeatherScenery = memo(function WeatherScenery({
                 position: 'absolute',
                 top: particleTop,
                 left: railInset,
-                width: Math.max(0, particleRight - railInset),
+                width: particleWidth,
                 overflow: 'hidden',
               },
               particleClip,
@@ -499,26 +574,18 @@ export const WeatherScenery = memo(function WeatherScenery({
             <Animated.View
               style={[
                 { position: 'absolute', top: -particleTop, left: -railInset },
-                starry && starScroll,
+                followsReadings && particleScroll,
               ]}
             >
               <Svg width={width} height={fieldHeight} accessible={false}>
                 <Defs>
                   {brightDay &&
-                    openingMask('particle-opening', fadeEnd, panoramic)}
-                  {rain && (
-                    <LinearGradient
-                      id={id + '-rain'}
-                      x1="0%"
-                      y1="0%"
-                      x2="0%"
-                      y2="100%"
-                    >
-                      <Stop offset="0" stopColor="white" stopOpacity={0} />
-                      <Stop offset="0.5" stopColor="white" stopOpacity={0.64} />
-                      <Stop offset="1" stopColor="white" stopOpacity={0.9} />
-                    </LinearGradient>
-                  )}
+                    openingMask(
+                      'particle-opening',
+                      fadeEnd,
+                      panoramic && !rain,
+                    )}
+                  {rain && <RaindropDefinition id={id} />}
                 </Defs>
                 <G mask={brightDay ? url('particle-opening') : undefined}>
                   {starry &&
@@ -532,25 +599,26 @@ export const WeatherScenery = memo(function WeatherScenery({
                         opacity={star.opacity}
                       />
                     ))}
-                  {rain &&
-                    precipitation.map(({ x, y, seed }) => {
-                      const length =
-                        (condition === 'drizzle' ? 7 : 15) + (seed % 4) * 2;
-                      return (
-                        <Rect
-                          key={seed}
-                          x={x}
-                          y={y - length / 2}
-                          width={1}
-                          height={length}
-                          transform={`rotate(13 ${x} ${y})`}
-                          fill={url('rain')}
-                          opacity={0.42 + (seed % 4) * 0.16}
-                        />
-                      );
-                    })}
+                  {drops.map(({ x, y, width, height, seed }) => (
+                    <Use
+                      key={seed}
+                      href={`#${id}-drop`}
+                      x={x - width / 2}
+                      y={y - height / 2}
+                      width={width}
+                      height={height}
+                      transform={`rotate(${(seed % 9) * 5 - 20} ${x} ${y})`}
+                      opacity={0.64 + (seed % 4) * 0.1}
+                    />
+                  ))}
                   {condition === 'snow' &&
-                    precipitation.map(({ x, y, seed }) => (
+                    openSkyPoints(
+                      width,
+                      panoramic ? height : openingBottom * 1.45,
+                      Math.round(24 * density),
+                      areas,
+                      8,
+                    ).map(({ x, y, seed }) => (
                       <Circle
                         key={seed}
                         cx={x}
