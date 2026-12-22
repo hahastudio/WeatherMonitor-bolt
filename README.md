@@ -290,14 +290,27 @@ The app includes API monitoring:
 - **Error tracking**: Failed requests with detailed error messages
 - **48-hour retention**: Automatic cleanup of old logs
 
-### AI Summary Configuration
+### Background weather on Android
 
-The AI weather summaries can be:
+The app registers a periodic weather job at startup, independently of notification permission. Android decides when to run it. The app requests a 15-minute minimum interval and skips requests while the saved forecast is fresh for your refresh rate. Opening the app restores a missing job without resetting a pending one.
 
-- **Auto-generated**: Automatically created when weather data updates
-- **Manually refreshed**: User can request new summaries anytime
-- **Expandable**: Detailed view with recommendations and future warnings
-- **Contextual**: Adapts to current weather conditions and alerts
+Open **Settings → Diagnostics → API Request Log** to see the last check, including skips and timeouts. The Android build also checks whether the job is registered, background activity or data is restricted, or notifications are off. These checks use local state and do not call any provider. Clearing the log clears the last check too.
+
+If Android reports a restriction, check the app’s battery and mobile data settings. Notification permission controls alert delivery. The Android scheduler check uses a local Expo module and requires a native rebuild.
+
+### AI summary refreshes
+
+Scheduled weather updates and new alerts never call Gemini. The app keeps the last saved summary until you refresh the weather, location, or summary card manually.
+
+Manual weather refresh saves weather and releases the refresh lock before requesting a summary. On Android, switching apps during generation schedules a dedicated, network-connected job. The job and the visible app share a single request. This requires a native Android rebuild.
+
+Each Gemini summary attempt gets up to 10 minutes. A timeout or high-demand 503 gets one retry on the same model before the app moves to the next model. A rate limit skips directly to the next model. With six models, repeated timeouts can use 12 attempts and take up to two hours. Each attempt is logged separately and may count toward quota.
+
+Android saves the manual request's weather snapshot, next attempt, and deadline locally before each send. After an interruption, Android can restart the job without opening the app. A regular weather check can restore a missing job for an unfinished manual request. Launching or returning to the app also checks for unfinished work. Android controls delivery time, so interruptions can extend the total wait. Unfinished summaries expire after four hours to avoid spending quota on old forecasts.
+
+If the process dies after a possible send, the app counts that attempt as used and waits until its original deadline before using the next one. Gemini may have processed the lost request. The app cannot retrieve that response or guarantee a single quota charge across attempts. A failed DNS lookup permits one recovery within 15 minutes because the POST never reached Gemini. A connection reset ends the request. Saving a result clears the pending work in the same transaction.
+
+Run `npm run test:ci -- --runInBand geminiService geminiTransport backgroundWeatherService` to check these paths without a Gemini key or network access. The transport test exercises the installed SDK with fake Android requests and a simulated clock.
 
 ### Theme Customization
 

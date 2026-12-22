@@ -24,7 +24,11 @@ jest.mock('@react-native-async-storage/async-storage', () => mockAsyncStorage);
 // Mock react-native-background-fetch
 jest.mock('react-native-background-fetch', () => {
   return {
-    configure: jest.fn(),
+    NETWORK_TYPE_NONE: 0,
+    NETWORK_TYPE_ANY: 1,
+    STATUS_AVAILABLE: 2,
+    configure: jest.fn().mockResolvedValue(2),
+    scheduleTask: jest.fn(),
     start: jest.fn(),
     stop: jest.fn(),
     finish: jest.fn(),

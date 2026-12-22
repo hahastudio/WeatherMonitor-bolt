@@ -2,7 +2,11 @@ import { AppState } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { weatherTask } from '../../services/backgroundWeatherService';
 import { weatherService } from '../../services/weatherService';
-import { loadForecast, saveLocation } from '../../utils/weatherStorage';
+import {
+  loadForecast,
+  saveApiKeys,
+  saveLocation,
+} from '../../utils/weatherStorage';
 import { mockCurrentWeather, mockForecast, mockLocation } from '../mocks';
 import { astronomySnapshot } from '../fixtures/astronomy';
 
@@ -32,6 +36,11 @@ jest.mock('../../services/alertTracker', () => ({ alertTracker: {} }));
 it('round trips astronomy through the actual background storage and Caiyun merge path', async () => {
   await AsyncStorage.clear();
   await saveLocation(mockLocation);
+  await saveApiKeys({
+    openWeatherMap: 'weather',
+    caiyun: 'alerts',
+    gemini: '',
+  });
   const oldState = AppState.currentState;
   AppState.currentState = 'background';
   jest.mocked(weatherService.getWeatherData).mockResolvedValueOnce({

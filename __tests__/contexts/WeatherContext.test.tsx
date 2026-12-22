@@ -5,8 +5,12 @@ import { act, renderHook, waitFor } from '@testing-library/react-native';
 import { WeatherProvider, useWeather } from '../../contexts/WeatherContext';
 import { locationService } from '../../services/locationService';
 import { notificationService } from '../../services/notificationService';
+import { initBackgroundFetch } from '../../services/backgroundWeatherService';
 import { weatherService } from '../../services/weatherService';
-import { geminiService } from '../../services/geminiService';
+import {
+  geminiService,
+  type WeatherSummary,
+} from '../../services/geminiService';
 import * as storage from '../../utils/weatherStorage';
 import { mockCurrentWeather, mockForecast, mockLocation } from '../mocks';
 
@@ -31,11 +35,19 @@ jest.mock('../../services/geminiService', () => ({
   geminiService: { generateWeatherSummary: jest.fn() },
 }));
 jest.mock('../../services/backgroundWeatherService', () => ({
-  initBackgroundFetch: jest.fn(),
+  initBackgroundFetch: jest.fn().mockResolvedValue(undefined),
+  restoreMissingWeatherJob: jest.fn().mockResolvedValue(undefined),
 }));
 jest.mock('../../utils/weatherStorage');
 
 const newLocation = { latitude: 34.0522, longitude: -118.2437 };
+const summary: WeatherSummary = {
+  todayOverview: 'Sunny',
+  alertSummary: null,
+  futureWarnings: null,
+  recommendations: [],
+  mood: 'positive',
+};
 
 describe('WeatherProvider', () => {
   beforeEach(() => {
@@ -51,6 +63,9 @@ describe('WeatherProvider', () => {
     jest.mocked(storage.loadForecast).mockResolvedValue(mockForecast);
     jest.mocked(storage.loadLastUpdated).mockResolvedValue(Date.now());
     jest.mocked(storage.acquireFetchLock).mockResolvedValue(true);
+    jest
+      .mocked(geminiService.generateWeatherSummary)
+      .mockResolvedValue(summary);
     jest
       .mocked(locationService.getCurrentLocation)
       .mockResolvedValue(newLocation);
@@ -181,6 +196,7 @@ describe('WeatherProvider', () => {
     expect(geminiService.generateWeatherSummary).toHaveBeenCalledWith(
       expect.objectContaining({ cityName: 'Los Angeles' }),
       'manual',
+      expect.objectContaining({ signal: expect.anything() }),
     );
   });
 
@@ -197,11 +213,48 @@ describe('WeatherProvider', () => {
     expect(result.current.forecast).toEqual(mockForecast);
     expect(result.current.location).toEqual(mockLocation);
     expect(result.current.loading).toBe(false);
+    expect(initBackgroundFetch).toHaveBeenCalledTimes(1);
     expect(weatherService.getWeatherData).not.toHaveBeenCalled();
     await act(async () => resolvePermission(true));
     await waitFor(() =>
       expect(weatherService.getWeatherData).toHaveBeenCalledTimes(1),
     );
+  });
+
+  it('finishes a weather refresh before Gemini settles and displays the later summary', async () => {
+    const { result } = await renderWeather();
+    let resolve!: (value: WeatherSummary) => void;
+    jest.mocked(geminiService.generateWeatherSummary).mockImplementationOnce(
+      () =>
+        new Promise((done) => {
+          resolve = done;
+        }),
+    );
+    await act(async () => {
+      await result.current.refreshWeather();
+    });
+    expect(result.current.loading).toBe(false);
+    expect(storage.releaseFetchLock).toHaveBeenCalledTimes(1);
+    expect(storage.saveWeatherSummary).not.toHaveBeenCalled();
+    await act(async () => resolve(summary));
+    expect(result.current.weatherSummary).toMatchObject(summary);
+    expect(storage.saveWeatherSummary).toHaveBeenCalledWith(
+      summary,
+      result.current.summaryGeneratedAt,
+    );
+  });
+
+  it('reports a failed direct summary request to the card without invalidating weather', async () => {
+    const { result } = await renderWeather();
+    jest
+      .mocked(geminiService.generateWeatherSummary)
+      .mockRejectedValueOnce(new Error('Offline'));
+    await expect(result.current.generateWeatherSummary()).rejects.toThrow(
+      'Could not generate',
+    );
+    expect(result.current.currentWeather).toEqual(mockCurrentWeather);
+    expect(result.current.error).toBeNull();
+    expect(storage.saveWeatherSummary).not.toHaveBeenCalled();
   });
 
   it('preserves astronomy through foreground refresh and the Caiyun hourly merge', async () => {

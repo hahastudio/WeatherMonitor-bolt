@@ -10,7 +10,10 @@ import {
 } from '../types/weather';
 import type { AlertTracker } from '../services/alertTracker';
 import type { ApiLogEntry } from '../services/apiLogger';
-import type { WeatherSummary } from '../services/geminiService';
+import type {
+  WeatherSummary,
+  WeatherSummaryInput,
+} from '../services/geminiService';
 
 const STORAGE_KEYS = {
   DARK_MODE: '@weather_app_dark_mode',
@@ -23,10 +26,12 @@ const STORAGE_KEYS = {
   WEATHER_ALERTS: '@weather_app_weather_alerts',
   WEATHER_AIR_QUALITY: '@weather_app_weather_air_quality',
   WEATHER_SUMMARY: '@weather_app_weather_summary',
+  PENDING_SUMMARY: '@weather_app_pending_summary_v1',
   LOCATION: '@weather_app_location',
   CITY_NAME: '@weather_app_city_name',
   API_KEYS: '@weather_app_api_keys',
   FETCH_LOCK: '@weather_app_fetch_lock',
+  BACKGROUND_CHECK: '@weather_app_background_check',
 };
 
 // API Keys storage
@@ -75,16 +80,57 @@ export async function saveWeatherAirQuality(
   );
 }
 
-export async function saveWeatherSummary(summary: WeatherSummary | null) {
+export interface PendingSummary {
+  input: WeatherSummaryInput;
+  nextAttempt: number;
+  waitUntil: number;
+  expiresAt: number;
+  dnsRetryUntil?: number;
+}
+
+export async function savePendingSummary(pending: PendingSummary | null) {
+  if (!pending) return AsyncStorage.removeItem(STORAGE_KEYS.PENDING_SUMMARY);
+  await AsyncStorage.setItem(
+    STORAGE_KEYS.PENDING_SUMMARY,
+    JSON.stringify(pending),
+  );
+}
+
+export async function loadPendingSummary(): Promise<PendingSummary | null> {
+  const data = await AsyncStorage.getItem(STORAGE_KEYS.PENDING_SUMMARY);
+  if (!data) return null;
+  try {
+    const pending = JSON.parse(data);
+    if (
+      pending?.input?.currentWeather?.coord &&
+      pending.input.forecast &&
+      Number.isInteger(pending.nextAttempt) &&
+      pending.nextAttempt >= 0 &&
+      Number.isFinite(pending.waitUntil) &&
+      Number.isFinite(pending.expiresAt)
+    )
+      return pending;
+  } catch {
+    console.warn('Ignoring invalid weather summary progress');
+  }
+  return null;
+}
+
+export async function saveWeatherSummary(
+  summary: WeatherSummary | null,
+  generatedAt = Date.now(),
+) {
   if (summary) {
     const summaryWithTimestamp = {
       ...summary,
-      generatedAt: Date.now(),
+      generatedAt,
     };
-    await AsyncStorage.setItem(
-      STORAGE_KEYS.WEATHER_SUMMARY,
-      JSON.stringify(summaryWithTimestamp),
-    );
+    // Android AsyncStorage commits multiSet in one SQLite transaction. A crash
+    // cannot leave a saved result with an outstanding retry for that result.
+    await AsyncStorage.multiSet([
+      [STORAGE_KEYS.WEATHER_SUMMARY, JSON.stringify(summaryWithTimestamp)],
+      [STORAGE_KEYS.PENDING_SUMMARY, 'null'],
+    ]);
   } else {
     await AsyncStorage.removeItem(STORAGE_KEYS.WEATHER_SUMMARY);
   }
@@ -216,7 +262,48 @@ export async function loadApiLogs(): Promise<ApiLogEntry[] | null> {
 }
 
 export async function clearApiLogs() {
-  await AsyncStorage.removeItem('@weather_app_api_logs');
+  await Promise.all([
+    AsyncStorage.removeItem('@weather_app_api_logs'),
+    AsyncStorage.removeItem(STORAGE_KEYS.BACKGROUND_CHECK),
+  ]);
+}
+
+// Keep a single local diagnostic, separate from billable API request counts.
+export interface BackgroundCheck {
+  timestamp: number;
+  result:
+    | 'registration-failed'
+    | 'started'
+    | 'foreground'
+    | 'busy'
+    | 'fresh'
+    | 'no-location'
+    | 'no-key'
+    | 'updated'
+    | 'weather-only'
+    | 'failed'
+    | 'timeout';
+}
+
+export async function recordBackgroundCheck(result: BackgroundCheck['result']) {
+  try {
+    await AsyncStorage.setItem(
+      STORAGE_KEYS.BACKGROUND_CHECK,
+      JSON.stringify({ timestamp: Date.now(), result }),
+    );
+  } catch {
+    // A diagnostic write must never prevent weather updates or job completion.
+    console.warn('Could not save background weather status');
+  }
+}
+
+export async function loadBackgroundCheck(): Promise<BackgroundCheck | null> {
+  try {
+    const data = await AsyncStorage.getItem(STORAGE_KEYS.BACKGROUND_CHECK);
+    return data ? JSON.parse(data) : null;
+  } catch {
+    return null;
+  }
 }
 
 // Fetch Lock synchronization helpers

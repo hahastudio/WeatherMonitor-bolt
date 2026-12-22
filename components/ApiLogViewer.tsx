@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import {
+  AppState,
+  Platform,
   View,
   Text,
   ScrollView,
@@ -20,7 +22,29 @@ import {
   Sparkles,
 } from 'lucide-react-native';
 import { useWeather } from '../contexts/WeatherContext';
+import {
+  getWeatherSchedulerStatus,
+  type WeatherSchedulerStatus,
+} from '../modules/weather-scheduler';
 import { apiLogger, ApiLogEntry, ApiLogSummary } from '../services/apiLogger';
+import {
+  type BackgroundCheck,
+  loadBackgroundCheck,
+} from '../utils/weatherStorage';
+
+const backgroundResults: Record<BackgroundCheck['result'], string> = {
+  'registration-failed': 'Could not schedule background updates',
+  started: 'Started, no completion recorded yet',
+  foreground: 'Skipped while the app was open',
+  busy: 'Another refresh was in progress',
+  fresh: 'Weather was still fresh',
+  'no-location': 'Location unavailable',
+  'no-key': 'OpenWeather API key missing',
+  updated: 'Weather updated and alerts checked',
+  'weather-only': 'Weather updated, alert check failed',
+  failed: 'Weather update failed',
+  timeout: 'Background check timed out',
+};
 
 interface ApiLogViewerProps {
   onClear: () => void;
@@ -34,35 +58,35 @@ export const ApiLogViewer: React.FC<ApiLogViewerProps> = ({
   const { theme } = useWeather();
   const [logs, setLogs] = useState<ApiLogEntry[]>([]);
   const [summary, setSummary] = useState<ApiLogSummary | null>(null);
+  const [lastCheck, setLastCheck] = useState<BackgroundCheck | null>(null);
+  const [scheduler, setScheduler] = useState<WeatherSchedulerStatus | null>(
+    null,
+  );
   const [loading, setLoading] = useState(true);
+  const [refresh, setRefresh] = useState(0);
 
-  const loadLogs = async () => {
-    try {
-      setLoading(true);
-      const [logsData, summaryData] = await Promise.all([
-        apiLogger.getLogs(),
-        apiLogger.getLogsSummary(),
-      ]);
-      setLogs(logsData);
-      setSummary(summaryData);
-    } catch (error) {
-      console.error('Failed to load API logs:', error);
-    } finally {
-      setLoading(false);
-    }
-  };
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') setRefresh((n) => n + 1);
+    });
+    return () => subscription.remove();
+  }, []);
 
   useEffect(() => {
     let active = true;
     (async () => {
       try {
-        const [logsData, summaryData] = await Promise.all([
+        const [logsData, summaryData, check, status] = await Promise.all([
           apiLogger.getLogs(),
           apiLogger.getLogsSummary(),
+          loadBackgroundCheck(),
+          getWeatherSchedulerStatus(),
         ]);
         if (!active) return;
         setLogs(logsData);
         setSummary(summaryData);
+        setLastCheck(check);
+        setScheduler(status);
       } catch (error) {
         console.error('Failed to load API logs:', error);
       } finally {
@@ -72,7 +96,7 @@ export const ApiLogViewer: React.FC<ApiLogViewerProps> = ({
     return () => {
       active = false;
     };
-  }, [logVersion]);
+  }, [logVersion, refresh]);
 
   const styles = StyleSheet.create({
     container: {
@@ -373,7 +397,7 @@ export const ApiLogViewer: React.FC<ApiLogViewerProps> = ({
           <TouchableOpacity
             testID="refresh-button"
             style={styles.actionButtonContainer}
-            onPress={loadLogs}
+            onPress={() => setRefresh((n) => n + 1)}
           >
             <RefreshCw size={20} color={theme.primary} />
             <Text style={styles.actionButtonText}>Refresh</Text>
@@ -387,6 +411,44 @@ export const ApiLogViewer: React.FC<ApiLogViewerProps> = ({
             <Text style={styles.actionButtonText}>Clear Logs</Text>
           </TouchableOpacity>
         </View>
+
+        {Platform.OS !== 'web' && (
+          <View>
+            <Text style={styles.summaryLabel}>
+              Background weather
+              {lastCheck && ` · ${formatTime(lastCheck.timestamp)}`}
+            </Text>
+            <Text style={styles.triggerValue}>
+              {lastCheck
+                ? backgroundResults[lastCheck.result]
+                : 'No background check recorded'}
+            </Text>
+            {scheduler?.scheduled != null && (
+              <Text style={styles.triggerLabel}>
+                {scheduler.scheduled
+                  ? 'Android has a scheduled weather check'
+                  : 'No weather check is scheduled in Android'}
+              </Text>
+            )}
+            {scheduler?.restricted && (
+              <Text style={styles.triggerLabel}>
+                Android restricts background activity for this app. Check its
+                battery settings.
+              </Text>
+            )}
+            {scheduler?.dataRestricted && (
+              <Text style={styles.triggerLabel}>
+                Android blocks background data on this network. Check the app’s
+                data usage settings.
+              </Text>
+            )}
+            {scheduler?.notificationsEnabled === false && (
+              <Text style={styles.triggerLabel}>
+                Android notifications are off for this app.
+              </Text>
+            )}
+          </View>
+        )}
 
         {summary && (
           <View testID="summary-card" style={styles.summaryCard}>

@@ -14,6 +14,7 @@ export class CaiyunService {
   async getWeatherData(
     coords: LocationCoords,
     trigger: 'manual' | 'auto' | 'tab_switch' | 'app_start' = 'manual',
+    signal?: AbortSignal,
   ): Promise<CaiyunWeatherResponse> {
     const apiKey = getApiKey('caiyun');
     if (!apiKey) {
@@ -29,7 +30,7 @@ export class CaiyunService {
 
     try {
       console.log('Loading weather alerts...');
-      const response = await fetch(url);
+      const response = signal ? await fetch(url, { signal }) : await fetch(url);
       const responseTime = Date.now() - startTime;
 
       if (!response.ok) {

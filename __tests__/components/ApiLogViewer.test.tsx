@@ -1,8 +1,13 @@
 import React from 'react';
 import { render, fireEvent, act, within } from '@testing-library/react-native';
-import { Alert } from 'react-native';
+import { Alert, AppState } from 'react-native';
 import { ApiLogViewer } from '../../components/ApiLogViewer';
 import { useWeather } from '../../contexts/WeatherContext';
+import { getWeatherSchedulerStatus } from '../../modules/weather-scheduler';
+import {
+  clearApiLogs,
+  recordBackgroundCheck,
+} from '../../utils/weatherStorage';
 import {
   apiLogger,
   ApiLogEntry,
@@ -12,6 +17,9 @@ import {
 // Mock dependencies
 jest.mock('../../contexts/WeatherContext', () => ({
   useWeather: jest.fn(),
+}));
+jest.mock('../../modules/weather-scheduler', () => ({
+  getWeatherSchedulerStatus: jest.fn().mockResolvedValue(null),
 }));
 jest.mock('../../services/apiLogger', () => ({
   __esModule: true,
@@ -168,6 +176,45 @@ describe('<ApiLogViewer />', () => {
 
     expect(mockApiLogger.getLogs).toHaveBeenCalledTimes(1);
     expect(mockApiLogger.getLogsSummary).toHaveBeenCalledTimes(1);
+  });
+
+  it('refreshes the last background result on resume, even when no API request was sent', async () => {
+    const listener = jest.mocked(AppState.addEventListener);
+    try {
+      await clearApiLogs();
+      const { findByText } = render(
+        <ApiLogViewer onClear={jest.fn()} logVersion={0} />,
+      );
+      await findByText('No background check recorded');
+      await recordBackgroundCheck('fresh');
+      const onChange = listener.mock.calls.find(
+        ([event]) => event === 'change',
+      )?.[1];
+      await act(async () => {
+        onChange?.('active');
+      });
+      await findByText('Weather was still fresh');
+      expect(mockApiLogger.getLogs).toHaveBeenCalledTimes(2);
+    } finally {
+      await clearApiLogs();
+    }
+  });
+
+  it('shows Android restrictions separately from the last check and request counts', async () => {
+    jest.mocked(getWeatherSchedulerStatus).mockResolvedValueOnce({
+      scheduled: true,
+      restricted: true,
+      dataRestricted: true,
+      notificationsEnabled: false,
+    });
+    const { findByText, getByText } = render(
+      <ApiLogViewer onClear={jest.fn()} logVersion={0} />,
+    );
+    await findByText('Android has a scheduled weather check');
+    expect(getByText(/Android restricts background activity/)).toBeTruthy();
+    expect(getByText(/Android blocks background data/)).toBeTruthy();
+    expect(getByText(/Android notifications are off/)).toBeTruthy();
+    expect(getByText('No background check recorded')).toBeTruthy();
   });
 
   it('calls onClear when clear button is pressed', async () => {

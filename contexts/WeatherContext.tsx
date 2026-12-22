@@ -19,20 +19,30 @@ import { weatherService } from '../services/weatherService';
 import { caiyunService } from '../services/caiyunService';
 import { locationService } from '../services/locationService';
 import { notificationService } from '../services/notificationService';
-import { alertTracker } from '../services/alertTracker';
-import { geminiService, WeatherSummary } from '../services/geminiService';
+import type {
+  WeatherSummary,
+  WeatherSummaryInput,
+} from '../services/geminiService';
+import {
+  continueManualSummary,
+  onSummaryBackgrounded,
+  onSummarySaved,
+  requestManualSummary,
+} from '../services/weatherSummaryService';
 import {
   getWeatherCondition,
   getTheme,
   WeatherTheme,
 } from '../utils/weatherTheme';
-import { initBackgroundFetch } from '../services/backgroundWeatherService';
+import {
+  initBackgroundFetch,
+  restoreMissingWeatherJob,
+} from '../services/backgroundWeatherService';
 import {
   saveCurrentWeather,
   saveForecast,
   saveWeatherAlerts,
   saveWeatherAirQuality,
-  saveWeatherSummary,
   saveLastUpdated,
   loadLastUpdated,
   saveDarkMode,
@@ -100,11 +110,19 @@ export const WeatherProvider: React.FC<WeatherProviderProps> = ({
   const [weatherAlerts, setWeatherAlerts] = useState<CaiyunWeatherAlert[]>([]);
   const [weatherAirQuality, setWeatherAirQuality] =
     useState<CaiyunAirQuality | null>(null);
-  const [weatherSummary, setWeatherSummary] = useState<WeatherSummary | null>(
-    null,
-  );
-  const [summaryGeneratedAt, setSummaryGeneratedAt] = useState<number | null>(
-    null,
+  const [weatherSummary, setWeatherSummary] = useState<
+    (WeatherSummary & { generatedAt: number }) | null
+  >(null);
+  // A background save can finish while foreground hydration is still reading.
+  const applySummary = useCallback(
+    (summary: WeatherSummary, generatedAt: number) => {
+      setWeatherSummary((previous) =>
+        previous && previous.generatedAt > generatedAt
+          ? previous
+          : { ...summary, generatedAt },
+      );
+    },
+    [],
   );
   const [location, setLocation] = useState<LocationCoords | null>(null);
   const [cityName, setCityName] = useState<string>('');
@@ -190,8 +208,7 @@ export const WeatherProvider: React.FC<WeatherProviderProps> = ({
       }
 
       if (storedSummary) {
-        setWeatherSummary(storedSummary);
-        setSummaryGeneratedAt(storedSummary.generatedAt);
+        applySummary(storedSummary, storedSummary.generatedAt);
         console.log('Loaded weather summary from storage');
       }
 
@@ -251,7 +268,6 @@ export const WeatherProvider: React.FC<WeatherProviderProps> = ({
     forecast?: ForecastResponse | null;
     alerts?: CaiyunWeatherAlert[];
     airQuality?: CaiyunAirQuality | null;
-    summary?: WeatherSummary | null;
     location?: LocationCoords | null;
     cityName?: string;
     lastUpdated?: number;
@@ -279,12 +295,6 @@ export const WeatherProvider: React.FC<WeatherProviderProps> = ({
       if (data.airQuality !== undefined) {
         savePromises.push(saveWeatherAirQuality(data.airQuality));
         setWeatherAirQuality(data.airQuality);
-      }
-
-      if (data.summary !== undefined) {
-        savePromises.push(saveWeatherSummary(data.summary));
-        setWeatherSummary(data.summary);
-        setSummaryGeneratedAt(data.summary ? Date.now() : null);
       }
 
       if (data.location !== undefined) {
@@ -333,46 +343,20 @@ export const WeatherProvider: React.FC<WeatherProviderProps> = ({
     return timeSinceLastUpdate > refreshIntervalMs;
   };
 
-  const shouldRegenerateSummary = (
-    summaryGeneratedTime: number | null,
-  ): boolean => {
-    if (!summaryGeneratedTime) {
-      console.log(
-        'No previous summary generated time found, should regenerate',
-      );
-      return true; // No previous summary, should generate
-    }
-
-    const now = Date.now();
-    const timeSinceGenerated = now - summaryGeneratedTime;
-    const summaryRefreshInterval = 4 * 60 * 60 * 1000; // 4 hours
-
-    return timeSinceGenerated > summaryRefreshInterval;
-  };
-
   const generateWeatherSummary = async () => {
-    if (!currentWeather || !forecast) {
-      console.log('Cannot generate summary: missing weather data');
-      return;
-    }
-
+    if (!currentWeather || !forecast) return;
     try {
-      console.log('Generating AI weather summary...');
-      const summary = await geminiService.generateWeatherSummary(
-        {
-          currentWeather,
-          forecast,
-          alerts: weatherAlerts,
-          airQuality: weatherAirQuality,
-          cityName,
-        },
-        'manual',
+      await requestManualSummary({
+        currentWeather,
+        forecast,
+        alerts: weatherAlerts,
+        airQuality: weatherAirQuality,
+        cityName,
+      });
+    } catch {
+      throw new Error(
+        'Could not generate a weather summary. Please try again.',
       );
-
-      await saveDataToStorage({ summary });
-      console.log('Weather summary generated and saved');
-    } catch (error) {
-      console.error('Failed to generate weather summary:', error);
     }
   };
 
@@ -410,6 +394,7 @@ export const WeatherProvider: React.FC<WeatherProviderProps> = ({
       return;
     }
 
+    let summaryInput: WeatherSummaryInput | undefined;
     try {
       // Double check if data was recently refreshed by another context (e.g. background fetch) while we were waiting
       if (trigger !== 'manual') {
@@ -447,8 +432,8 @@ export const WeatherProvider: React.FC<WeatherProviderProps> = ({
         forecast: forecastData,
       });
 
-      let alerts = weatherAlerts;
-      var hasNewAlerts = false;
+      let alerts: CaiyunWeatherAlert[] = [];
+      let airQuality: CaiyunAirQuality | null = null;
 
       try {
         console.log('Fetching weather data from Caiyun API...');
@@ -485,48 +470,15 @@ export const WeatherProvider: React.FC<WeatherProviderProps> = ({
           // Save alerts to storage and update UI
           await saveDataToStorage({ alerts });
 
-          // Filter out alerts that have already been notified
-          const alertIds = alerts.map((alert) => alert.alertId);
-          const newAlertIds = await alertTracker.filterNewAlerts(alertIds);
-
-          console.log(
-            `Total alerts: ${alerts.length}, New alerts: ${newAlertIds.length}`,
-          );
-
-          // Show notifications only for new alerts
-          const newAlerts = alerts.filter((alert) =>
-            newAlertIds.includes(alert.alertId),
-          );
-          if (newAlerts.length > 0) {
-            hasNewAlerts = true;
-          }
-
-          for (const alert of newAlerts) {
-            console.log('Showing notification for new alert:', alert.title);
-            await notificationService.showWeatherAlert(alert);
-          }
-
-          // Track all alert IDs to prevent future duplicates
-          if (alertIds.length > 0) {
-            await alertTracker.addMultipleAlertIds(alertIds);
-            console.log(
-              `Tracked ${alertIds.length} alert IDs for duplicate prevention`,
-            );
-          }
-
-          console.log(
-            `Loaded ${alerts.length} weather alerts from Caiyun API (${newAlerts.length} new notifications sent)`,
-          );
+          await notificationService.notifyNewWeatherAlerts(alerts);
         } else {
           console.log('No weather alerts found for this location');
           await saveDataToStorage({ alerts: [] });
         }
 
         if (caiyunResponse?.result?.realtime?.air_quality?.aqi) {
-          const airQuality: CaiyunAirQuality =
-            caiyunResponse.result.realtime.air_quality;
+          airQuality = caiyunResponse.result.realtime.air_quality;
           await saveDataToStorage({ airQuality });
-          setWeatherAirQuality(airQuality);
           console.log('Loaded weather air quality data from Caiyun API');
         }
       } catch (alertError) {
@@ -542,26 +494,14 @@ export const WeatherProvider: React.FC<WeatherProviderProps> = ({
       await saveDataToStorage({ lastUpdated: now });
       setLastUpdated(now);
 
-      // Auto-generate weather summary if needed (only on manual refresh)
       if (trigger === 'manual') {
-        try {
-          console.log('Generating weather summary...');
-          const summary = await geminiService.generateWeatherSummary(
-            {
-              currentWeather: weatherData,
-              forecast: forecastData,
-              alerts: alerts,
-              airQuality: weatherAirQuality,
-              cityName: options.cityName ?? cityName,
-            },
-            trigger,
-          );
-
-          await saveDataToStorage({ summary });
-          console.log('Weather summary generated and saved');
-        } catch (summaryError) {
-          console.log('Failed to generate weather summary:', summaryError);
-        }
+        summaryInput = {
+          currentWeather: weatherData,
+          forecast: forecastData,
+          alerts,
+          airQuality,
+          cityName: options.cityName ?? cityName,
+        };
       }
 
       console.log('Weather data fetch completed successfully');
@@ -574,6 +514,13 @@ export const WeatherProvider: React.FC<WeatherProviderProps> = ({
     } finally {
       setLoading(false);
       await releaseFetchLock();
+    }
+
+    // The optional AI request must never hold the weather lock or refresh UI.
+    if (summaryInput) {
+      void requestManualSummary(summaryInput).catch(() =>
+        console.warn('Weather refreshed, but summary generation failed'),
+      );
     }
   };
 
@@ -701,16 +648,23 @@ export const WeatherProvider: React.FC<WeatherProviderProps> = ({
   // Function to handle AppState changes
   const handleAppStateChange = useCallback(
     async (nextAppState: AppStateStatus) => {
-      if (
-        appState.current.match(/inactive|background/) &&
+      const previous = appState.current;
+      appState.current = nextAppState;
+      if (nextAppState === 'background') {
+        await onSummaryBackgrounded();
+      } else if (
+        (previous === 'inactive' || previous === 'background') &&
         nextAppState === 'active'
       ) {
+        void continueManualSummary().catch(() =>
+          console.warn('Could not resume the weather summary'),
+        );
         console.log('App has come to the foreground!');
         if (!isInitializing) {
+          void restoreMissingWeatherJob();
           await initWeatherData();
         }
       }
-      appState.current = nextAppState;
       console.log('AppState', appState.current);
     },
     [],
@@ -728,7 +682,6 @@ export const WeatherProvider: React.FC<WeatherProviderProps> = ({
         if (storageData.hasWeatherData) setLoading(false);
 
         await notificationService.requestPermissions();
-        await initBackgroundFetch();
         // Keep startup refresh/alert delivery after the permission decision.
         await initWeatherData(storageData);
 
@@ -741,6 +694,12 @@ export const WeatherProvider: React.FC<WeatherProviderProps> = ({
       }
     };
 
+    const unsubscribeSummary = onSummarySaved(applySummary);
+    void continueManualSummary().catch(() =>
+      console.warn('Could not resume the weather summary'),
+    );
+    // Register even when a permission dialog or storage read is pending.
+    void initBackgroundFetch();
     initializeApp();
     // Set up AppState listener
     const subscription = AppState.addEventListener(
@@ -748,8 +707,8 @@ export const WeatherProvider: React.FC<WeatherProviderProps> = ({
       handleAppStateChange,
     );
 
-    // Cleanup interval on unmount
     return () => {
+      unsubscribeSummary();
       if (subscription) {
         subscription.remove();
       }
@@ -763,7 +722,7 @@ export const WeatherProvider: React.FC<WeatherProviderProps> = ({
     weatherAlerts,
     weatherAirQuality,
     weatherSummary,
-    summaryGeneratedAt,
+    summaryGeneratedAt: weatherSummary?.generatedAt ?? null,
     location,
     cityName,
     refreshLocation,

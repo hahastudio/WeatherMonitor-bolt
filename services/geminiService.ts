@@ -9,8 +9,9 @@ import {
 } from '../types/weather';
 import { apiLogger } from './apiLogger';
 import { getApiKey } from './apiKeyManager';
+import { GeminiDnsError, summaryHttpOptions } from './geminiTransport';
 
-interface WeatherSummaryInput {
+export interface WeatherSummaryInput {
   currentWeather: CurrentWeather;
   forecast: ForecastResponse;
   alerts: CaiyunWeatherAlert[];
@@ -37,13 +38,64 @@ const MODELS = [
 
 // Preview fallback models require the beta API.
 const API_VERSION = 'v1beta';
+const ATTEMPT_TIMEOUT_MS = 10 * 60_000;
+const ATTEMPTS_PER_MODEL = 2;
+export const MAX_SUMMARY_ATTEMPTS = MODELS.length * ATTEMPTS_PER_MODEL;
+
+export interface SummaryProgress {
+  nextAttempt: number;
+  checkpoint: (nextAttempt: number, waitUntil: number) => Promise<void>;
+  complete: (summary: WeatherSummary) => Promise<void>;
+}
+
+function retryReason(
+  error: unknown,
+  message: string,
+  deadlineReached: boolean,
+) {
+  const details = error as {
+    status?: number | string;
+    statusCode?: number;
+    name?: string;
+    code?: string;
+  } | null;
+  const status = details?.status ?? details?.statusCode;
+  if (
+    status === 429 ||
+    /\b429\b|RESOURCE_EXHAUSTED|too many requests/i.test(message)
+  )
+    return 'rate limit';
+  if (
+    (status === 503 || /\b503\b/.test(message)) &&
+    /high demand/i.test(message)
+  )
+    return 'high demand';
+  if (status === 408 || status === 504) return 'timeout';
+  if (typeof status === 'number' && status >= 400 && status < 500) return null;
+
+  // The SDK uses an abort timer on iOS and web. An early abort is a cancellation.
+  if (
+    status === 'DEADLINE_EXCEEDED' ||
+    details?.code === 'ETIMEDOUT' ||
+    details?.name === 'TimeoutError' ||
+    /\btimed out\b|^timeout$|\bDEADLINE_EXCEEDED\b/i.test(message) ||
+    (deadlineReached &&
+      (details?.name === 'AbortError' || /abort/i.test(message)))
+  )
+    return 'timeout';
+  return null;
+}
 
 export class GeminiService {
-  private genAI: GoogleGenAI | undefined;
-
   async generateWeatherSummary(
     input: WeatherSummaryInput,
     trigger: 'manual' | 'auto' | 'tab_switch' | 'app_start' = 'manual',
+    options: {
+      signal?: AbortSignal;
+      deadline?: number;
+      singleAttempt?: boolean;
+      progress?: SummaryProgress;
+    } = {},
   ): Promise<WeatherSummary> {
     const apiKey = getApiKey('gemini');
     if (!apiKey) {
@@ -52,23 +104,44 @@ export class GeminiService {
       );
     }
 
-    if (!this.genAI) {
-      this.genAI = new GoogleGenAI({ apiKey, apiVersion: API_VERSION });
-    }
+    const prompt = this.buildPrompt(input);
 
     let lastError: unknown = null;
 
     for (let i = 0; i < MODELS.length; i++) {
       const modelName = MODELS[i];
-      for (let attempt = 0; attempt < 2; attempt++) {
+      for (let attempt = 0; attempt < ATTEMPTS_PER_MODEL; attempt++) {
+        const slot = i * ATTEMPTS_PER_MODEL + attempt;
+        if (slot < (options.progress?.nextAttempt ?? 0)) continue;
         const startTime = Date.now();
+        // An optional caller deadline can shorten a request. Otherwise every
+        // retry and fallback gets its own full transport timeout.
+        const deadline = Math.min(
+          startTime + ATTEMPT_TIMEOUT_MS,
+          options.deadline ?? Infinity,
+        );
+        if (options.signal?.aborted)
+          throw new Error('Gemini request cancelled');
+        if (startTime >= deadline) throw new Error('Gemini request timed out');
+        // Reserve the attempt durably before the SDK can dispatch the POST.
+        // If the process disappears, a restart cannot repeat this slot.
+        if (options.progress) {
+          await options.progress.checkpoint(slot + 1, deadline);
+          if (options.signal?.aborted)
+            throw new Error('Gemini request cancelled');
+        }
+        const genAI = new GoogleGenAI({
+          apiKey,
+          apiVersion: API_VERSION,
+          httpOptions: summaryHttpOptions(deadline),
+        });
+        let summary: WeatherSummary;
         try {
-          const prompt = this.buildPrompt(input);
-
-          const result = await this.genAI.models.generateContent({
+          const result = await genAI.models.generateContent({
             model: modelName,
             contents: prompt,
             config: {
+              abortSignal: options.signal,
               responseMimeType: 'application/json',
               responseSchema: {
                 type: 'object',
@@ -87,32 +160,11 @@ export class GeminiService {
               temperature: 0.55,
             },
           });
-          const responseTime = Date.now() - startTime;
-          const text = result.text || '';
-
-          await apiLogger.logRequest(
-            `generateWeatherSummary (Gemini - ${modelName})`,
-            'POST',
-            'success',
-            trigger,
-            responseTime,
-            undefined,
-            'gemini',
-          );
-
-          return this.parseResponse(text);
+          if (options.signal?.aborted)
+            throw new Error('Gemini request cancelled');
+          summary = this.parseResponse(result.text || '');
         } catch (error) {
           lastError = error;
-
-          const is429 =
-            (error &&
-              typeof error === 'object' &&
-              (('status' in error && error.status === 429) ||
-                ('statusCode' in error && error.statusCode === 429))) ||
-            (error instanceof Error &&
-              (error.message.includes('429') ||
-                error.message.includes('RESOURCE_EXHAUSTED') ||
-                error.message.toLowerCase().includes('too many requests')));
 
           const message =
             error &&
@@ -122,34 +174,47 @@ export class GeminiService {
               ? error.message
               : '';
           const responseTime = Date.now() - startTime;
+          const reason =
+            options.singleAttempt || options.signal?.aborted
+              ? null
+              : retryReason(
+                  error,
+                  message,
+                  responseTime >= deadline - startTime,
+                );
+          if (
+            options.progress &&
+            !options.signal?.aborted &&
+            !(error instanceof GeminiDnsError)
+          ) {
+            let next = slot + 1;
+            if (!reason) next = MAX_SUMMARY_ATTEMPTS;
+            else if (reason === 'rate limit')
+              next = (i + 1) * ATTEMPTS_PER_MODEL;
+            await options.progress.checkpoint(next, 0);
+          }
           await apiLogger.logRequest(
             `generateWeatherSummary (Gemini - ${modelName})`,
             'POST',
             'error',
             trigger,
             responseTime,
-            message || 'Unknown error',
+            message.replaceAll(apiKey, '[redacted]') || 'Unknown error',
             'gemini',
           );
 
-          const is503 =
-            (error &&
-              typeof error === 'object' &&
-              (('status' in error && error.status === 503) ||
-                ('statusCode' in error && error.statusCode === 503))) ||
-            /\b503\b/.test(message);
-          const isHighDemand = is503 && /high demand/i.test(message);
+          if (!reason || options.signal?.aborted) throw error;
 
-          if (!is429 && isHighDemand && attempt === 0) {
+          if (reason !== 'rate limit' && attempt + 1 < ATTEMPTS_PER_MODEL) {
             console.warn(
-              `Gemini model ${modelName} returned 503 with high demand. Retrying once...`,
+              `Gemini model ${modelName} (${reason}). Retrying once...`,
             );
             continue;
           }
 
-          if ((is429 || isHighDemand) && i < MODELS.length - 1) {
+          if (i < MODELS.length - 1) {
             console.warn(
-              `Gemini model ${modelName} returned ${is429 ? 429 : 503}. Falling back to ${MODELS[i + 1]}...`,
+              `Gemini model ${modelName} (${reason}). Falling back to ${MODELS[i + 1]}...`,
             );
             break;
           }
@@ -157,6 +222,22 @@ export class GeminiService {
           // Non-retryable errors or exhaustion of the last model are terminal.
           throw error;
         }
+
+        // Commit the response before diagnostics. Stopping while logging a
+        // successful request must never leave another attempt pending.
+        const responseTime = Date.now() - startTime;
+        await options.progress?.complete(summary);
+        await apiLogger.logRequest(
+          `generateWeatherSummary (Gemini - ${modelName})`,
+          'POST',
+          'success',
+          trigger,
+          responseTime,
+          undefined,
+          'gemini',
+        );
+
+        return summary;
       }
     }
 
@@ -381,8 +462,8 @@ Guidelines:
         recommendations: parsed.recommendations || [],
         mood: parsed.mood || 'neutral',
       };
-    } catch (error) {
-      console.error('Failed to parse Gemini response:', error);
+    } catch {
+      console.error('Failed to parse Gemini response');
 
       // Fallback response
       return {

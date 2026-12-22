@@ -1,6 +1,7 @@
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
 import { CaiyunWeatherAlert } from '../types/weather';
+import { alertTracker } from './alertTracker';
 
 // Configure notification behavior
 Notifications.setNotificationHandler({
@@ -32,7 +33,34 @@ class NotificationService {
     }
   }
 
-  async showWeatherAlert(alert: CaiyunWeatherAlert): Promise<void> {
+  async notifyNewWeatherAlerts(alerts: CaiyunWeatherAlert[]): Promise<void> {
+    const pending = new Set(
+      await alertTracker.filterNewAlerts(alerts.map((alert) => alert.alertId)),
+    );
+    if (!pending.size) return;
+
+    // A scheduled check can run before the permission prompt is answered.
+    // Only remember IDs whose notification was accepted.
+    if (Platform.OS === 'android') {
+      const permission = await Notifications.getPermissionsAsync().catch(
+        () => null,
+      );
+      if (!permission?.granted) return;
+    }
+
+    const sent: string[] = [];
+    for (const alert of alerts) {
+      if (
+        pending.delete(alert.alertId) &&
+        (await this.showWeatherAlert(alert))
+      ) {
+        sent.push(alert.alertId);
+      }
+    }
+    if (sent.length) await alertTracker.addMultipleAlertIds(sent);
+  }
+
+  async showWeatherAlert(alert: CaiyunWeatherAlert): Promise<boolean> {
     try {
       if (Platform.OS === 'web') {
         if ('Notification' in window && Notification.permission === 'granted') {
@@ -41,8 +69,9 @@ class NotificationService {
             icon: '/assets/images/adaptive-icon-monochrome.png',
             tag: 'weather-alert',
           });
+          return true;
         }
-        return;
+        return false;
       }
 
       await Notifications.scheduleNotificationAsync({
@@ -54,8 +83,10 @@ class NotificationService {
         },
         trigger: null, // Show immediately
       });
+      return true;
     } catch (error) {
       console.error('Error showing weather alert:', error);
+      return false;
     }
   }
 

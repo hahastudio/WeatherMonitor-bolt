@@ -167,6 +167,7 @@ class WeatherService {
   async getWeatherData(
     coords: LocationCoords,
     trigger: 'manual' | 'auto' | 'tab_switch' | 'app_start' = 'manual',
+    signal?: AbortSignal,
   ): Promise<{
     currentWeather: CurrentWeather;
     forecast: ForecastResponse;
@@ -183,7 +184,7 @@ class WeatherService {
 
     try {
       console.log('Loading weather data with One Call API 3.0...');
-      const response = await fetch(url);
+      const response = signal ? await fetch(url, { signal }) : await fetch(url);
       const responseTime = Date.now() - startTime;
 
       if (!response.ok) {

@@ -1,12 +1,13 @@
 import BackgroundFetch from 'react-native-background-fetch';
 import { Platform, AppState } from 'react-native';
+import { getWeatherSchedulerStatus } from '../modules/weather-scheduler';
 import { weatherService } from './weatherService';
 import { caiyunService } from './caiyunService';
 import { locationService } from './locationService';
 import { notificationService } from './notificationService';
-import { alertTracker } from './alertTracker';
-import { LocationCoords } from '../types/weather';
 import {
+  type BackgroundCheck,
+  recordBackgroundCheck,
   saveCurrentWeather,
   saveForecast,
   saveWeatherAlerts,
@@ -20,75 +21,89 @@ import {
   releaseFetchLock,
 } from '../utils/weatherStorage';
 import { setApiKeys } from './apiKeyManager';
+import {
+  continueManualSummary,
+  restoreMissingSummaryJob,
+  SUMMARY_TASK_ID,
+} from './weatherSummaryService';
+
+const jobs = new Map<string, AbortController>();
+
+export function timeoutWeatherTask(taskId: string) {
+  console.warn('BackgroundFetch timed out:', taskId);
+  const job = jobs.get(taskId);
+  jobs.delete(taskId);
+  job?.abort();
+  if (taskId !== SUMMARY_TASK_ID) void recordBackgroundCheck('timeout');
+  BackgroundFetch.finish(taskId);
+}
 
 export async function weatherTask(taskId: string) {
-  console.log('Background weather fetch event triggered:', taskId);
-
-  if (Platform.OS !== 'web' && AppState.currentState === 'active') {
-    console.log(
-      'BackgroundFetch: App is currently in the foreground, skipping background task',
-    );
-    BackgroundFetch.finish(taskId);
-    return;
+  if (jobs.has(taskId)) return;
+  const job = new AbortController();
+  jobs.set(taskId, job);
+  try {
+    if (taskId === SUMMARY_TASK_ID) {
+      await continueManualSummary(job);
+      return;
+    }
+    await recordBackgroundCheck('started');
+    if (job.signal.aborted) return;
+    const result = await refreshBackgroundWeather(job.signal);
+    if (result && !job.signal.aborted) await recordBackgroundCheck(result);
+    if (!job.signal.aborted) await restoreMissingSummaryJob();
+  } catch (error) {
+    if (!job.signal.aborted) {
+      if (taskId !== SUMMARY_TASK_ID) await recordBackgroundCheck('failed');
+      console.warn(
+        'BackgroundFetch failed',
+        taskId,
+        error instanceof Error ? error.name : 'Unknown error',
+      );
+    }
+  } finally {
+    // The OS timeout handler may already have finished this job.
+    if (jobs.get(taskId) === job) {
+      jobs.delete(taskId);
+      BackgroundFetch.finish(taskId);
+    }
   }
+}
 
-  console.log('BackgroundFetch: app is not in foreground, continue.');
+async function refreshBackgroundWeather(
+  signal: AbortSignal,
+): Promise<BackgroundCheck['result'] | undefined> {
+  if (Platform.OS !== 'web' && AppState.currentState === 'active') {
+    return 'foreground';
+  }
 
   const acquired = await acquireFetchLock('background');
-  if (!acquired) {
-    console.log(
-      'BackgroundFetch: Fetch lock is currently held, skipping background fetch',
-    );
-    BackgroundFetch.finish(taskId);
-    return;
-  }
-
-  console.log('BackgroundFetch: got fetch lock, continue.');
+  if (!acquired) return 'busy';
 
   try {
-    console.log('BackgroundFetch: processing...');
-    // Get refresh rate from storage
-    let refreshRate = 15;
-    const storedRefreshRate = await loadRefreshRate();
-    if (storedRefreshRate) {
-      refreshRate = storedRefreshRate;
-    }
-
-    // Get last updated time
-    let lastUpdated = await loadLastUpdated();
-    if (!lastUpdated) {
-      lastUpdated = 0;
-    }
-
+    const refreshRate = (await loadRefreshRate()) || 15;
+    const lastUpdated = (await loadLastUpdated()) || 0;
     const now = Date.now();
     if (now - lastUpdated < refreshRate * 60 * 1000 * 0.9) {
-      console.log('BackgroundFetch: Data is still fresh, skipping refresh');
-      BackgroundFetch.finish(taskId);
-      return;
+      return 'fresh';
     }
 
-    // Get location from storage first, fallback to current location
-    let coords: LocationCoords | null = await loadLocation();
-    if (!coords) {
-      coords = await locationService.getCurrentLocation();
-    }
-
-    if (!coords) {
-      console.log('BackgroundFetch: No location available');
-      BackgroundFetch.finish(taskId);
-      return;
-    }
-
-    // Get API keys from storage
     const storedKeys = await loadApiKeys();
-    if (storedKeys) {
-      setApiKeys(storedKeys);
-    }
+    if (signal.aborted) return;
+    if (!storedKeys?.openWeatherMap) return 'no-key';
+    setApiKeys(storedKeys);
+
+    const coords =
+      (await loadLocation()) ??
+      (await locationService.getCurrentLocation().catch(() => null));
+    if (!coords) return 'no-location';
+    if (signal.aborted) return;
 
     // Use the new One Call API to get both current weather and forecast in a single call
     const { currentWeather: weatherData, forecast: forecastData } =
-      await weatherService.getWeatherData(coords, 'auto');
+      await weatherService.getWeatherData(coords, 'auto', signal);
 
+    if (signal.aborted) return;
     // Save data to storage (this will be picked up by UI when app opens)
     await Promise.all([
       saveCurrentWeather(weatherData),
@@ -100,8 +115,13 @@ export async function weatherTask(taskId: string) {
 
     // Fetch weather alerts and data from Caiyun
     try {
-      const caiyunResponse = await caiyunService.getWeatherData(coords, 'auto');
+      const caiyunResponse = await caiyunService.getWeatherData(
+        coords,
+        'auto',
+        signal,
+      );
 
+      if (signal.aborted) return;
       // Merge Caiyun Current Weather
       console.log('BackgroundFetch: Merging Caiyun current weather data');
       const mergedWeather = caiyunService.mergeCaiyunCurrentWeather(
@@ -128,21 +148,7 @@ export async function weatherTask(taskId: string) {
         const alerts = caiyunResponse.result.alert.content;
         await saveWeatherAlerts(alerts);
 
-        // Filter out alerts that have already been notified
-        const alertIds = alerts.map((alert) => alert.alertId);
-        const newAlertIds = await alertTracker.filterNewAlerts(alertIds);
-        const newAlerts = alerts.filter((alert) =>
-          newAlertIds.includes(alert.alertId),
-        );
-
-        // Show notifications only for new alerts
-        for (const alert of newAlerts) {
-          await notificationService.showWeatherAlert(alert);
-        }
-
-        if (alertIds.length > 0) {
-          await alertTracker.addMultipleAlertIds(alertIds);
-        }
+        await notificationService.notifyNewWeatherAlerts(alerts);
       } else {
         await saveWeatherAlerts([]);
       }
@@ -152,19 +158,12 @@ export async function weatherTask(taskId: string) {
       }
 
       console.log('BackgroundFetch: Weather alerts fetched successfully');
-    } catch (e) {
-      // Ignore alert errors in background
-      console.log(
-        'BackgroundFetch: Alert fetch failed, continuing without alerts',
-      );
+      return 'updated';
+    } catch {
+      return 'weather-only';
     }
-
-    console.log('BackgroundFetch event completed');
-  } catch (e) {
-    console.error('BackgroundFetch event failed:', e);
   } finally {
     await releaseFetchLock();
-    BackgroundFetch.finish(taskId);
   }
 }
 
@@ -175,20 +174,32 @@ export async function initBackgroundFetch() {
     );
     return;
   }
-  const status = await BackgroundFetch.configure(
-    {
-      requiredNetworkType: BackgroundFetch.NETWORK_TYPE_NONE,
-      minimumFetchInterval: 15, // minutes
-      stopOnTerminate: false,
-      startOnBoot: true,
-      enableHeadless: true,
-    },
-    weatherTask,
-    (taskId) => {
-      console.warn('BackgroundFetch failed to start:', taskId);
-      BackgroundFetch.finish(taskId);
-    },
-  );
+  try {
+    const status = await BackgroundFetch.configure(
+      {
+        // Keep regular weather checks independent of the one-off Gemini job.
+        // A connectivity constraint can prevent Android from dispatching at all.
+        requiredNetworkType: BackgroundFetch.NETWORK_TYPE_NONE,
+        minimumFetchInterval: 15, // minutes
+        stopOnTerminate: false,
+        startOnBoot: true,
+        enableHeadless: true,
+      },
+      weatherTask,
+      timeoutWeatherTask,
+    );
 
-  console.log('BackgroundFetch configure status: ', status);
+    if (status !== BackgroundFetch.STATUS_AVAILABLE) {
+      await recordBackgroundCheck('registration-failed');
+    }
+  } catch {
+    await recordBackgroundCheck('registration-failed');
+    console.warn('Could not register background weather updates');
+  }
+}
+
+export async function restoreMissingWeatherJob() {
+  // Configuring an existing job resets Android's next run window.
+  const status = await getWeatherSchedulerStatus();
+  if (status?.scheduled === false) await initBackgroundFetch();
 }

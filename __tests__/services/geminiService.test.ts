@@ -207,11 +207,105 @@ describe('GeminiService', () => {
       expect(GoogleGenAI).toHaveBeenCalledWith({
         apiKey: 'test_api_key',
         apiVersion: 'v1beta',
+        httpOptions: expect.objectContaining({ timeout: expect.any(Number) }),
       });
       expect(mockGenerateContent).toHaveBeenCalledTimes(1);
       expect(mockGenerateContent).toHaveBeenCalledWith(
         expect.objectContaining({ model: 'gemini-helium' }),
       );
+    });
+
+    it.each([429, 503])(
+      'does not retry or switch models during DNS recovery on %s',
+      async (status) => {
+        const error = Object.assign(new Error('High demand'), { status });
+        mockGenerateContent.mockRejectedValueOnce(error);
+        await expect(
+          geminiService.generateWeatherSummary(mockInput, 'manual', {
+            singleAttempt: true,
+          }),
+        ).rejects.toBe(error);
+        expect(mockGenerateContent).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it('does not send an expired request', async () => {
+      await expect(
+        geminiService.generateWeatherSummary(mockInput, 'manual', {
+          deadline: Date.now() - 1,
+        }),
+      ).rejects.toThrow('timed out');
+      expect(mockGenerateContent).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      new Error('Generated timed out'),
+      new Error('Gemini request timed out'),
+      new Error('DEADLINE_EXCEEDED'),
+      { status: 408, message: 'Request Timeout' },
+      { statusCode: 504, message: 'Gateway Timeout' },
+      { name: 'TimeoutError', message: 'Deadline reached' },
+      { code: 'ETIMEDOUT', message: 'Socket error' },
+    ])(
+      'retries timeouts on the same model before falling back (%j)',
+      async (error) => {
+        mockGenerateContent
+          .mockRejectedValueOnce(error)
+          .mockRejectedValueOnce(error);
+        await expect(
+          geminiService.generateWeatherSummary(mockInput),
+        ).resolves.toEqual(mockWeatherSummary);
+        expect(
+          mockGenerateContent.mock.calls.map(([args]) => args.model),
+        ).toEqual(['gemini-helium', 'gemini-helium', 'gemini-4-hydrogen']);
+      },
+    );
+
+    it('renews the SDK timeout for every attempt and stops after all six models time out twice', async () => {
+      const now = jest.spyOn(Date, 'now');
+      let time = 1000;
+      now.mockImplementation(() => time);
+      const error = Object.assign(new Error('The operation was aborted'), {
+        name: 'AbortError',
+      });
+      mockGenerateContent.mockImplementation(async () => {
+        time += 600_000;
+        throw error;
+      });
+      try {
+        await expect(
+          geminiService.generateWeatherSummary(mockInput),
+        ).rejects.toBe(error);
+        expect(
+          mockGenerateContent.mock.calls.map(([args]) => args.model),
+        ).toEqual(expectedModelOrder.flatMap((model) => [model, model]));
+        expect(
+          jest
+            .mocked(GoogleGenAI)
+            .mock.calls.map(([options]) => options?.httpOptions?.timeout),
+        ).toEqual(Array(12).fill(600_000));
+        const logs = jest.mocked(apiLogger.logRequest).mock.calls;
+        expect(logs).toHaveLength(12);
+        expect(
+          logs.every((entry) => entry[2] === 'error' && entry[4] === 600_000),
+        ).toBe(true);
+      } finally {
+        now.mockRestore();
+      }
+    });
+
+    it('never replays a cancelled request even if the transport reports a timeout', async () => {
+      const controller = new AbortController();
+      mockGenerateContent.mockImplementationOnce(async () => {
+        controller.abort();
+        throw new Error('Gemini request timed out');
+      });
+      await expect(
+        geminiService.generateWeatherSummary(mockInput, 'manual', {
+          signal: controller.signal,
+        }),
+      ).rejects.toThrow('timed out');
+      expect(mockGenerateContent).toHaveBeenCalledTimes(1);
     });
 
     it('should fall back to gemini-4-hydrogen if gemini-helium returns 429', async () => {
@@ -437,6 +531,11 @@ describe('GeminiService', () => {
     it.each([
       Object.assign(new Error('Service unavailable'), { status: 503 }),
       Object.assign(new Error('High demand'), { status: 500 }),
+      Object.assign(new Error('The operation was aborted'), {
+        name: 'AbortError',
+      }),
+      Object.assign(new Error('Invalid timeout'), { status: 400 }),
+      new Error('Connection reset'),
     ])('should fail immediately for other errors (%j)', async (error) => {
       mockGenerateContent.mockRejectedValue(error);
 
