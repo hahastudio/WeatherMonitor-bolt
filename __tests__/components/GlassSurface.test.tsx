@@ -1,14 +1,9 @@
 import React from 'react';
-import {
-  AccessibilityInfo,
-  Platform,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { AccessibilityInfo, Platform, StyleSheet, Text } from 'react-native';
 import {
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
 } from '@testing-library/react-native';
@@ -22,6 +17,50 @@ import {
   WeatherBackdrop,
 } from '../../components/GlassSurface';
 import { defaultTheme, getTheme, materialFill } from '../../utils/weatherTheme';
+
+const bounds = (pageY: number, height: number) => ({
+  pageY,
+  height,
+  pageX: 0,
+  x: 0,
+  y: 0,
+  width: 360,
+});
+
+function setHeight(id: string, height: number) {
+  fireEvent(screen.getByTestId(id, { includeHiddenElements: true }), 'layout', {
+    nativeEvent: { layout: bounds(0, height) },
+  });
+}
+
+it('realigns a card that moves after a summary refresh without resizing the scroll area', () => {
+  const { result } = renderHook(() => ({
+    scroll: useSharedValue(0),
+    layout: useSharedValue(0),
+  }));
+  const onLayout = jest.fn();
+  render(
+    <WeatherBackdrop theme={defaultTheme}>
+      <GlassViewportContext.Provider value={result.current}>
+        <GlassSurface
+          theme={defaultTheme}
+          testID="details"
+          onLayout={onLayout}
+        />
+      </GlassViewportContext.Provider>
+    </WeatherBackdrop>,
+  );
+  const details = screen.getByTestId('details');
+  const moveTo = (y: number) =>
+    fireEvent(details, 'layout', {
+      nativeEvent: { layout: { x: 16, y, width: 350, height: 300 } },
+    });
+  moveTo(440);
+  const before = result.current.layout.get();
+  moveTo(560);
+  expect(onLayout).toHaveBeenCalledTimes(2);
+  expect(result.current.layout.get()).toBeGreaterThan(before);
+});
 
 it('uses the daylight sky stops only for translucent reading cards', () => {
   function Pane({ night = false, opaque = false }) {
@@ -42,16 +81,22 @@ it('uses the daylight sky stops only for translucent reading cards', () => {
     );
   }
   const view = render(<Pane />);
+  const frame = screen.getByTestId('daylight-glass-frame', {
+    includeHiddenElements: true,
+  });
+  const daylight = () =>
+    screen.queryByTestId('daylight-glass', { includeHiddenElements: true });
+  setHeight('daylight-glass-frame', 150);
+  expect(frame).toHaveStyle({
+    backgroundColor: materialFill(getTheme('clouds').content),
+  });
+  expect(daylight()).toBeNull();
+  setHeight('weather-backdrop', 780);
   const gradients = view
     .UNSAFE_getAllByType(LinearGradient)
     .filter((g) => g.props.testID === 'daylight-glass');
   expect(gradients).toHaveLength(1);
   expect(gradients[0].props.colors).toEqual(getTheme('clouds').daylightGlass);
-  expect(gradients[0].props.locations).toEqual(
-    getTheme('clouds').gradientLocations,
-  );
-  const daylight = () =>
-    screen.queryByTestId('daylight-glass', { includeHiddenElements: true });
   view.rerender(<Pane opaque />);
   expect(daylight()).toBeNull();
   view.rerender(<Pane night />);
@@ -59,21 +104,7 @@ it('uses the daylight sky stops only for translucent reading cards', () => {
 });
 
 it('keeps the daylight tint on a collapsed card while the reported scroll offset is still at its old end', () => {
-  const makeSharedValue = Reanimated.useSharedValue;
-  const shared = jest
-    .spyOn(Reanimated, 'useSharedValue')
-    .mockImplementation(
-      (value) => React.useRef(makeSharedValue(value)).current,
-    );
   const measure = jest.spyOn(Reanimated, 'measure');
-  const bounds = (pageY: number, height: number) => ({
-    pageY,
-    height,
-    pageX: 0,
-    x: 0,
-    y: 0,
-    width: 360,
-  });
   function Card() {
     const scroll = useSharedValue(2800);
     const layout = useSharedValue(0);
@@ -87,37 +118,37 @@ it('keeps the daylight tint on a collapsed card while the reported scroll offset
   }
   try {
     const view = render(<Card />);
-    fireEvent(
-      screen.getByTestId('daylight-glass', { includeHiddenElements: true }),
-      'layout',
-    );
+    const skyHeight = 780;
+    const skyTop = 24;
+    setHeight('weather-backdrop', skyHeight);
     for (const [pageY, height] of [
       [-2500, 3100],
       [160, 148],
     ]) {
       measure
         .mockReturnValueOnce(bounds(pageY, height))
-        .mockReturnValueOnce(bounds(0, 780));
-      view.rerender(<Card />);
-      const styles = view
-        .UNSAFE_getAllByType(View)
-        .map((node) => StyleSheet.flatten(node.props.style));
-      expect(styles).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ transform: [{ translateY: -pageY }] }),
-          expect.objectContaining({
-            height: '100%',
-            backgroundColor: defaultTheme.daylightGlass![0],
-          }),
-          expect.objectContaining({
-            height: '100%',
-            backgroundColor: defaultTheme.daylightGlass![2],
-          }),
-        ]),
-      );
+        .mockReturnValueOnce(bounds(skyTop, skyHeight));
+      setHeight('daylight-glass-frame', height);
+      const gradient = view
+        .UNSAFE_getAllByType(LinearGradient)
+        .find((g) => g.props.testID === 'daylight-glass')!;
+      const layer = StyleSheet.flatten(gradient.parent!.props.style);
+      const { translateY } = layer.transform[0];
+      expect(layer.height).toBe(skyHeight);
+      expect(translateY).toBe(skyTop - pageY);
+      const { scaleY } = StyleSheet.flatten(gradient.props.style).transform[0];
+      const span = layer.height * scaleY;
+      const top = (layer.height - span) / 2 + translateY;
+      expect(top).toBeLessThanOrEqual(0);
+      expect(top + span).toBeGreaterThanOrEqual(height);
+      // The scaled stops must still line up with the sky in screen coordinates.
+      defaultTheme.gradientLocations.forEach((location, i) => {
+        expect(pageY + top + gradient.props.locations[i] * span).toBeCloseTo(
+          skyTop + location * skyHeight,
+        );
+      });
     }
   } finally {
-    shared.mockRestore();
     measure.mockRestore();
   }
 });

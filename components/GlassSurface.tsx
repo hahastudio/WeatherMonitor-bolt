@@ -20,8 +20,6 @@ import Animated, {
   measure,
   useAnimatedRef,
   useAnimatedStyle,
-  useDerivedValue,
-  useSharedValue,
   type AnimatedRef,
   type SharedValue,
 } from 'react-native-reanimated';
@@ -41,6 +39,7 @@ const TransparencyContext = createContext(false);
 const BackgroundContext = createContext<{
   target: React.RefObject<View | null>;
   frame: AnimatedRef<View>;
+  height: number;
 } | null>(null);
 type GlassViewport = {
   scroll: SharedValue<number>;
@@ -111,15 +110,29 @@ export function WeatherBackdrop({
 }>) {
   const target = useRef<View | null>(null);
   const frame = useAnimatedRef<View>();
-  const background = useMemo(() => ({ target, frame }), [frame]);
   const [opening, setOpening] = useState<SceneOpening | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
+  const background = useMemo(
+    () => ({ target, frame, height: size.height }),
+    [frame, size.height],
+  );
   return (
     <BackgroundContext.Provider value={background}>
       <SceneOpeningContext.Provider value={setOpening}>
         <View
           ref={frame}
           collapsable={false}
+          onLayout={({
+            nativeEvent: {
+              layout: { width, height },
+            },
+          }) =>
+            setSize((prev) =>
+              prev.width === width && prev.height === height
+                ? prev
+                : { width, height },
+            )
+          }
           style={{ flex: 1, backgroundColor: theme.sceneTop }}
         >
           <BlurTargetView
@@ -137,31 +150,14 @@ export function WeatherBackdrop({
               locations={theme.gradientLocations}
               style={StyleSheet.absoluteFill}
             />
-            {showScenery && (
-              <View
-                onLayout={({
-                  nativeEvent: {
-                    layout: { width, height },
-                  },
-                }) =>
-                  setSize((prev) =>
-                    prev.width === width && prev.height === height
-                      ? prev
-                      : { width, height },
-                  )
-                }
-                style={StyleSheet.absoluteFill}
-              >
-                {opening && (
-                  <WeatherScenery
-                    theme={theme}
-                    opening={opening}
-                    {...size}
-                    railInset={railInset}
-                    cloudCover={cloudCover}
-                  />
-                )}
-              </View>
+            {showScenery && opening && (
+              <WeatherScenery
+                theme={theme}
+                opening={opening}
+                {...size}
+                railInset={railInset}
+                cloudCover={cloudCover}
+              />
             )}
             {theme.isDark && (
               <View
@@ -176,71 +172,70 @@ export function WeatherBackdrop({
   );
 }
 
-// Measure the card and sky in the same frame. Collapsing a tall card can clamp
-// native scroll before its new offset arrives. The two end colors extend the
-// gradient across the whole card, including portions outside the viewport.
 function DaylightGlass({
   colors,
   locations,
   backdrop,
+  skyHeight,
   viewport: { scroll, layout },
 }: {
   colors: NonNullable<WeatherTheme['daylightGlass']>;
   locations: WeatherTheme['gradientLocations'];
   backdrop: AnimatedRef<View>;
+  skyHeight: number;
   viewport: GlassViewport;
 }) {
   const card = useAnimatedRef<View>();
-  const cardLayout = useSharedValue(0);
-  const placement = useDerivedValue(() => {
+  const [cardHeight, setCardHeight] = useState(0);
+  const ready = skyHeight > 0 && cardHeight > 0;
+  // Measure both origins together. Native scroll can clamp before the scroll
+  // event arrives when a long summary collapses.
+  const position = useAnimatedStyle(() => {
     layout.get();
     scroll.get();
-    if (!cardLayout.get()) return null;
-    const panel = measure(card);
-    const sky = measure(backdrop);
-    if (!panel?.height || !sky?.height) return null;
-    return {
-      top: Math.max(
-        -sky.height,
-        Math.min(panel.height, sky.pageY - panel.pageY),
-      ),
-      height: sky.height,
-    };
+    const panel = ready ? measure(card) : null;
+    const sky = ready ? measure(backdrop) : null;
+    const translateY =
+      panel?.height && sky?.height
+        ? Math.max(-skyHeight, Math.min(cardHeight, sky.pageY - panel.pageY))
+        : -skyHeight;
+    return { transform: [{ translateY }] };
   });
-  const position = useAnimatedStyle(() => ({
-    transform: [{ translateY: placement.get()?.top ?? 0 }],
-  }));
-  const gradientSize = useAnimatedStyle(() => ({
-    height: placement.get()?.height ?? 0,
-  }));
+  // Extend the first and last stops by a card height each. Scale one
+  // viewport-sized gradient about its center so there are no joins between
+  // independently sized views and no tall backing bitmap for long summaries.
+  const span = skyHeight + 2 * cardHeight;
+  const stop = (location: number) => (cardHeight + location * skyHeight) / span;
   return (
-    <Animated.View
+    <View
+      testID="daylight-glass-frame"
       ref={card}
       collapsable={false}
-      onLayout={() => cardLayout.set((n) => n + 1)}
-      style={StyleSheet.absoluteFill}
+      onLayout={(event) => setCardHeight(event.nativeEvent.layout.height)}
+      style={[
+        StyleSheet.absoluteFill,
+        !ready && { backgroundColor: colors[2] },
+      ]}
     >
-      <Animated.View style={[StyleSheet.absoluteFill, position]}>
-        <View
-          style={{
-            position: 'absolute',
-            bottom: '100%',
-            width: '100%',
-            height: '100%',
-            backgroundColor: colors[0],
-          }}
-        />
-        <Animated.View style={gradientSize}>
+      {/* Attach the translation before the first layout update, including on tab return. */}
+      <Animated.View style={[{ height: skyHeight }, position]}>
+        {ready && (
           <LinearGradient
             testID="daylight-glass"
             colors={colors}
-            locations={locations}
-            style={StyleSheet.absoluteFill}
+            locations={[
+              stop(locations[0]),
+              stop(locations[1]),
+              stop(locations[2]),
+            ]}
+            style={[
+              StyleSheet.absoluteFill,
+              { transform: [{ scaleY: span / skyHeight }] },
+            ]}
           />
-        </Animated.View>
-        <View style={{ height: '100%', backgroundColor: colors[2] }} />
+        )}
       </Animated.View>
-    </Animated.View>
+    </View>
   );
 }
 
@@ -249,6 +244,7 @@ export function GlassSurface({
   opaque = false,
   navigation = false,
   style,
+  onLayout,
   children,
   ...props
 }: ViewProps & {
@@ -300,11 +296,25 @@ export function GlassSurface({
         colors={theme.daylightGlass}
         locations={theme.gradientLocations}
         backdrop={background.frame}
+        skyHeight={background.height}
         viewport={viewport}
       />
     ) : null;
   return (
-    <View {...props} style={[{ borderRadius: radius }, style]}>
+    <View
+      {...props}
+      style={[{ borderRadius: radius }, style]}
+      onLayout={
+        daylight
+          ? (event) => {
+              // A sibling can move this card without resizing it or the scroll area.
+              // Only the outer view receives a layout event for that change.
+              viewport?.layout.set((n) => n + 1);
+              onLayout?.(event);
+            }
+          : onLayout
+      }
+    >
       <View
         pointerEvents="none"
         accessible={false}

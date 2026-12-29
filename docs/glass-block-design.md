@@ -74,7 +74,9 @@ export function HumidityExample() {
 }
 ```
 
-**Anchor the daylight tint to the scene.** Size the tint gradient to the backdrop's height. Measure the backdrop and the card in the same frame, then translate the gradient inside the card by `backdrop.pageY − card.pageY`. Extend the first and last colors beyond the gradient to cover tall or partly offscreen cards. The app repeats this measurement on scroll, resize, and content layout, with a scroll offset for each independent pane. This handles a long summary collapsing before the next scroll event arrives. A translucent daylight block rendered without a viewport provider uses the horizon tint. [DaylightGlass](../components/GlassSurface.tsx) · [Independent pane measurements](<../app/(tabs)/index.tsx>)
+**Anchor the daylight tint to the scene.** Measure the backdrop and the card in the same frame, then translate the tint by `backdrop.pageY − card.pageY`. This handles a long summary collapsing before the next scroll event arrives. Remeasure when the outer card moves, even if the card and the scroll area both keep their size. For example, a longer summary can push Details down while everything still fits on screen. [DaylightGlass](../components/GlassSurface.tsx) · [Independent pane measurements](<../app/(tabs)/index.tsx>)
+
+Use one gradient for the entire card. The app scales a backdrop-sized gradient vertically to add one card height at each end. It adjusts the stop positions so the transitions still line up with the sky. The end colors cover the parts of tall cards outside the viewport. Until both heights are available, or without a viewport provider, the block uses the horizon tint.
 
 ### Standalone browser example
 
@@ -167,5 +169,6 @@ Save this snippet as an HTML file to try the cloudy-day material. Each stop is e
 
 - Sample the smallest secondary label against the composited fill from top to horizon. The app's palette test checks 101 positions and requires at least **4.65:1** for that label. Also inspect the brightest artwork visible through a real block. [Contrast tests](../__tests__/utils/weatherTheme.test.ts)
 - Scroll until the hero disappears. Stars and precipitation should disappear with it. In a two-pane layout, scroll one pane and look for continuous color across the stationary pane.
+- On a tall screen, refresh the summary while the content fits without scrolling. Compare Details before and after a round trip to Forecast. The tint should stay the same.
 - Expand a block beyond one screen, scroll to its bottom, then collapse it. Check the corners and the bottom edge for a strip of stale color. [Surface regression tests](../__tests__/components/GlassSurface.test.tsx)
 - Enable reduced transparency and check the same screen. Labels and controls should retain their size, color, and hit areas on the solid fill.
